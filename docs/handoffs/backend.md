@@ -68,6 +68,12 @@ PR #14 (idle and activity) must be merged into `dev`. PRs 7a, 7b and 8 also wait
 - Start uploads the entry with no stop; Stop uploads it again with the stop. Offline: one upload with both later. Waits for 6 and `feature/app-redesign`.
 - Every upload carries the laptop's IANA timezone (Q88): the `TZ` variable if set, else the name the `/etc/localtime` link points to (`/usr/share/zoneinfo/Asia/Seoul` gives `Asia/Seoul`). Save it with the entry in the local database at Start, so an entry keeps the zone it was tracked in.
 
+### 9. Screenshots (phase 4, Q16, Q21, Q119)
+- Waits for the desktop app to capture them (`grim`, one at a random moment in each 10-minute block). Grill the capture rules (blur, delete, opt-out) before this PR.
+- Storage per Q21: files in a volume, path in the DB. A `screenshots` row: `client_id` of the entry, `block_start`, file path, `taken_at`.
+- `GET /api/screenshots?limit=6&member_id=`: newest first, same visibility as the entry list; each item has the block's activity %, person, task, project and the entry's `timezone`. Files are served only through an authenticated route, never as public static files.
+- Tests first: a Member gets only their own; `limit` caps the list; another organization's file is 404.
+
 ## Live switch (Q80)
 After PRs 1 and 2: Claude writes the exact commands, Abduvaliy runs them on dev-acad-kr-s1: stop the server, run `move-to-postgres`, start on Postgres. The SQLite file stays as a backup.
 

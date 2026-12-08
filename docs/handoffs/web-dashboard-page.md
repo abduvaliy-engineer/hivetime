@@ -1,10 +1,10 @@
 # Handoff: web Dashboard page
 
-For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q118), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
+For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q124), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
 
 ## Design
 Clickable demo: https://claude.ai/artifact/KdrjEZB6qR1BBBGbirDZ1S
-- One board: the sidebar and the new header (Q114). The card row and This week below are settled (Q107 to Q113) but not back in the demo yet; build them from this text.
+- One board: the sidebar, the header (Q114) and the Recent activity + Timesheet row. This week (Q108 to Q110) is settled but not back in the demo yet; build it from this text. The screenshot frames are empty because no screenshots exist yet; their % badges are real.
 - The board shows a read-only snapshot of real HumbleBee data from Dec 8. Build from the API, never from these numbers.
 - Colors and fonts are the `docs/DESIGN.md` tokens; Manrope for text, IBM Plex Mono for every number. Contrast checked: muted `#a1a1a1` on card `#171717` is about 7:1, honey `#ffb902` on `#111111` about 11:1.
 
@@ -25,14 +25,16 @@ Header (Q114 to Q117, from Hubstaff's Dashboard):
 - Data: two calls, totals `from&to&group=day&sub_group=project` for this week and for last week. Days give hours and activity; the project sub-rows give projects per day and, as a set, projects this week.
 - No "Manage widgets" and no ⋮ menus (Q117).
 
-Section titles sit above each card with a 16 px stroke icon (Q105).
+Card titles sit inside each card in 12 px bold muted caps, like the header tiles (Q122).
 
-Row of cards, in this order (Q107, Q112, Q113): Recently tracked, Team now; a Member has no Team now, so one. No Changes card (changes with reasons live on the Time page) and no Last 7 days card (the This week chart carries hours per day).
+Row of two cards under the header (Q119 to Q121, from Hubstaff), each with a link at the bottom. No Changes card (Q112), no Last 7 days card (Q113), no Recently tracked (the Timesheet replaces it, Q121). Team now (Q95, backend PR 6) is kept but its place is set later in the combine.
 
 | Part | Content | Data |
 |---|---|---|
-| Recently tracked (Q97) | 5 latest tasks in scope: task, project under it, this week's hours; click opens Time filtered to the task | entries list, last 7 days, `limit=50`: first 5 distinct tasks; hours from totals `group=task` (Q111) |
-| Team now (Q95) | "3 of 12 tracking" next to the title; running entries of people seen in the last 5 min: name, city, task, "since 15:46", elapsed; refetch every 30 s | backend PR 6 |
+| RECENT ACTIVITY (Q119) | 3 x 2 grid of the latest 6 screenshots in scope, newest first, one per 10-minute block. Each tile is only the screenshot (16:10, rounded 6 px) with the block's activity % as a honey badge in its top-right corner ("–" when not measured). A tile is a link that opens the full screenshot; its `aria-label` says time, person, task and % ("Screenshot 23:10 to 23:20, reverse engineering, activity 70%"). "View activity ›" opens the Time page for today. | backend "Screenshots" (phase 4); until it ships the card shows its empty line |
+| TIMESHEET (Q120) | Today's entries in scope, the latest 5, oldest first. Columns Project (a muted circle with the project's initial, the project name, the task under it), Date, Start time, Stop time, Duration (`h:mm:ss`); under ALL with more than one person, a Person column. A running entry shows "Running" in honey and counts to now. No amount. "View daily timesheet ›" opens the Time page for today. | entries list `from=<today>&to=<today>` (PR 3), running entries (PR 6), each entry's `timezone` for its clock (PR 3b) |
+
+Task names written as a Markdown link show only the link text, cut with "…" and the full name on hover (Q123). Activity badges are honey only (Q124).
 
 This week (Q108 to Q110), a two-column block:
 - Left: a bar chart of hours Mon to Sun (honey bars, today's in `#cd8900`, empty days a thin `#ffffff21` line, hours above each bar); a bar opens the Time page for that day. Recharts.
@@ -54,6 +56,7 @@ Timezones (Q101, Q102): no switch and no timezone picker. Every time shows on th
 - Body text 14 px, labels 13 px, nothing under 11 px.
 
 ## Tests to write first
+- Timesheet: a running entry shows "Running"; a task stored as `[BR-300: X](https://...)` shows "BR-300: X"; Recent activity shows at most 6 tiles, newest first.
 - Owner sees Team now and starts grouped by People; Member sees no Team now, no People choice, and starts on Projects; a Project manager sees only their projects' people.
 - Group by Projects and Tasks: opening a project row shows its tasks; the Total row equals the Worked this week tile.
 - Header: an Owner sees ME / ALL with ALL selected, and ME shows only their own hours; a Member sees no tabs. A week up on last week shows ▲ in honey, a week down shows ▼, and an empty last week shows "– no time last week".
