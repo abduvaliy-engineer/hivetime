@@ -19,6 +19,8 @@ enum Reply {
     Login(Result<String, ApiError>),
     Me(Result<User, ApiError>),
     Projects(Result<Vec<Project>, ApiError>),
+    /// The client id of a time entry and whether the server took it.
+    Uploaded(String, Result<bool, ApiError>),
 }
 
 struct App {
@@ -95,6 +97,12 @@ impl App {
         self.pending = Some(receiver);
     }
 
+    /// Starts a sync round when one is due: check the token, pull the projects, upload the time entries.
+    fn sync_when_due(&mut self, ctx: &egui::Context, now: i64) {
+        let _ = (ctx, now);
+        unimplemented!()
+    }
+
     fn log_in(&mut self, ctx: &egui::Context) {
         self.message.clear();
         let url = self.config.server_url.clone();
@@ -167,6 +175,7 @@ impl App {
             Reply::Login(Err(ApiError::Other(e)))
             | Reply::Me(Err(ApiError::Other(e)))
             | Reply::Projects(Err(ApiError::Other(e))) => self.message = e,
+            Reply::Uploaded(..) => unimplemented!(),
         }
     }
 
@@ -513,6 +522,157 @@ mod tests {
         app.log_out();
         assert_eq!(app.running, None);
         assert!(stored(&app).entries().unwrap()[0].stopped_at.is_some());
+    }
+
+    /// An app with one stopped, not yet uploaded time entry per start second.
+    fn tracked(name: &str, starts: &[i64]) -> App {
+        let mut app = app(name, Some("tok-123"));
+        app.task = Some(11);
+        for &start in starts {
+            app.start_timer(start);
+            app.stop_timer(start + 60);
+        }
+        app
+    }
+
+    /// Client ids of the time entries on disk that still wait for upload, oldest first.
+    fn waiting(app: &App) -> Vec<String> {
+        let entries = stored(app).unsynced().unwrap();
+        entries.into_iter().map(|entry| entry.client_id).collect()
+    }
+
+    /// The app after the server sent the projects, with that call no longer pending.
+    fn pulled(mut app: App) -> App {
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        app.pending = None;
+        app
+    }
+
+    #[test]
+    fn pulled_projects_start_the_upload_of_waiting_entries() {
+        let mut app = tracked("upload-starts", &[1000]);
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
+    fn a_running_entry_is_not_uploaded() {
+        let mut app = tracking("upload-running");
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn an_uploaded_entry_no_longer_waits() {
+        let mut app = pulled(tracked("uploaded", &[1000]));
+        let id = waiting(&app).remove(0);
+        app.handle(&egui::Context::default(), Reply::Uploaded(id, Ok(true)));
+        assert_eq!(waiting(&app), Vec::<String>::new());
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn an_uploaded_entry_is_followed_by_the_next_one() {
+        let mut app = pulled(tracked("upload-next", &[1000, 2000]));
+        let ids = waiting(&app);
+        app.handle(
+            &egui::Context::default(),
+            Reply::Uploaded(ids[0].clone(), Ok(true)),
+        );
+        assert_eq!(waiting(&app), ids[1..]);
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
+    fn a_refused_entry_keeps_waiting_and_the_next_one_is_uploaded() {
+        let mut app = pulled(tracked("upload-refused", &[1000, 2000]));
+        let ids = waiting(&app);
+        app.handle(
+            &egui::Context::default(),
+            Reply::Uploaded(ids[0].clone(), Ok(false)),
+        );
+        assert_eq!(waiting(&app), ids);
+        assert!(app.pending.is_some());
+        assert!(!app.message.is_empty());
+    }
+
+    #[test]
+    fn an_unreachable_server_ends_the_upload_and_the_entries_keep_waiting() {
+        let mut app = pulled(tracked("upload-offline", &[1000, 2000]));
+        let ids = waiting(&app);
+        app.handle(
+            &egui::Context::default(),
+            Reply::Uploaded(ids[0].clone(), Err(unreachable())),
+        );
+        assert_eq!(waiting(&app), ids);
+        assert!(app.pending.is_none());
+        assert_eq!(app.message, "Could not reach the server");
+        assert_eq!(app.config.token.as_deref(), Some("tok-123"));
+    }
+
+    #[test]
+    fn a_token_rejected_on_an_upload_is_forgotten_on_disk() {
+        let mut app = pulled(tracked("upload-rejected", &[1000]));
+        let ids = waiting(&app);
+        app.handle(
+            &egui::Context::default(),
+            Reply::Uploaded(ids[0].clone(), Err(ApiError::Unauthorized)),
+        );
+        assert_eq!(Config::load(&app.config_path).token, None);
+        assert_eq!(waiting(&app), ids);
+        assert!(!app.message.is_empty());
+    }
+
+    #[test]
+    fn waiting_entries_are_uploaded_after_a_restart() {
+        let mut app = restarted(tracked("upload-restart", &[1000]));
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
+    fn a_sync_is_due_when_the_app_starts() {
+        let mut app = app("sync-start", Some("tok-123"));
+        app.sync_when_due(&egui::Context::default(), 1000);
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
+    fn no_sync_without_a_token() {
+        let mut app = app("sync-no-token", None);
+        app.sync_when_due(&egui::Context::default(), 1000);
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn the_next_sync_is_due_a_minute_later() {
+        let mut app = app("sync-again", Some("tok-123"));
+        let ctx = egui::Context::default();
+        app.sync_when_due(&ctx, 1000);
+        app.pending = None;
+        app.sync_when_due(&ctx, 1059);
+        assert!(app.pending.is_none());
+        app.sync_when_due(&ctx, 1060);
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
+    fn stop_makes_a_sync_due() {
+        let mut app = tracking("sync-stop");
+        let ctx = egui::Context::default();
+        app.sync_when_due(&ctx, 1000);
+        app.pending = None;
+        app.stop_timer(1010);
+        app.sync_when_due(&ctx, 1011);
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
+    fn an_answer_from_the_server_clears_the_offline_message() {
+        let mut app = app("back-online", Some("tok-123"));
+        app.handle(&egui::Context::default(), Reply::Me(Err(unreachable())));
+        app.handle(&egui::Context::default(), Reply::Me(Ok(user())));
+        assert_eq!(app.message, "");
     }
 
     #[test]
