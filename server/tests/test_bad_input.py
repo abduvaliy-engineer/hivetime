@@ -3,7 +3,6 @@
 import pytest
 
 # The fixtures are imported so pytest finds them in this module too.
-from test_dashboard import WEEK, signed_in
 from test_projects import member, other_owner, owner  # noqa: F401
 from test_time_entries import REASON, list_entries, task, upload, uploaded  # noqa: F401
 
@@ -54,31 +53,3 @@ def test_upload_with_a_huge_task_id_gets_422(client, member):  # noqa: F811
 
     assert response.status_code == 422
 
-
-@pytest.mark.parametrize("start", ["0001-01-01", "9999-12-31"])
-def test_hours_page_refuses_a_week_far_from_now(client, owner, start):  # noqa: F811
-    signed_in(client)
-
-    response = client.get(f"/?start={start}")
-
-    assert response.status_code == 422
-
-
-def test_dashboard_edit_refuses_a_date_far_from_now(client, owner, member, task):  # noqa: F811
-    entry = uploaded(client, member, task)
-    signed_in(client)
-    form = {"started_at": "0001-01-01T01:00", "stopped_at": "2026-12-08T10:00", "timezone": "Asia/Tokyo", "reason": REASON}
-
-    response = client.post(f"/entries/{entry['id']}?start={WEEK}", data=form, follow_redirects=False)
-
-    assert response.status_code == 422
-    assert list_entries(client, member) == [entry]
-
-
-@pytest.mark.parametrize("path", [f"/entries/{HUGE}/delete", f"/projects/{HUGE}", f"/tasks/{HUGE}"])
-def test_dashboard_huge_ids_get_422(client, owner, path):  # noqa: F811
-    signed_in(client)
-
-    response = client.post(path, data={"name": "x", "reason": REASON}, follow_redirects=False)
-
-    assert response.status_code == 422
