@@ -2168,6 +2168,24 @@ mod tests {
     }
 
     #[test]
+    fn timer_buttons_are_exact_squares() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut sizes = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for size in [26.0, 44.0] {
+                    let fill = theme::PRIMARY;
+                    let button =
+                        icon_button(ui, size, Icon::Play, fill, fill, theme::BG, true, "Start");
+                    sizes.push(button.rect.size());
+                }
+            });
+        });
+        assert_eq!(sizes, [egui::vec2(26.0, 26.0), egui::vec2(44.0, 44.0)]);
+    }
+
+    #[test]
     fn the_window_opens_wide_enough_for_three_columns() {
         assert_eq!(
             native_options().viewport.inner_size,
