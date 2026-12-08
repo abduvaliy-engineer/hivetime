@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% macro stat(day) %}{% if day %}{{ day.tracked|hours }}{% if day.percent is not none %} <span class="muted">{{ day.percent }}%</span>{% endif %}{% else %}0:00{% endif %}{% endmacro %}
 {% macro local(moment) %}{{ moment.astimezone(timezone).strftime("%Y-%m-%dT%H:%M:%S") }}{% endmacro %}
 {% block content %}
 <h1>Hours</h1>
@@ -16,11 +17,11 @@
     {% for day in days %}<th scope="col" class="hours">{{ day.strftime("%a %d") }}</th>{% endfor %}
     <th scope="col" class="hours">Total</th>
   </tr>
-  {% for email, by_day in seconds|dictsort %}
+  {% for email, by_day in members|dictsort %}
   <tr>
     <th scope="row">{{ email }}</th>
-    {% for day in days %}<td class="hours">{{ by_day.get(day, 0)|hours }}</td>{% endfor %}
-    <td class="hours total">{{ by_day.values()|sum|hours }}</td>
+    {% for day in days %}<td class="hours">{{ stat(by_day.get(day)) }}</td>{% endfor %}
+    <td class="hours total">{{ stat(by_day.values()|total) }}</td>
   </tr>
   {% else %}
   <tr><td colspan="9" class="muted">No time tracked in these days.</td></tr>
@@ -55,7 +56,7 @@
         <button class="primary">Save</button>
       </form>
     </td>
-    <td class="hours">{{ (entry.stopped_at - entry.started_at).total_seconds()|hours }}</td>
+    <td class="hours">{{ (entry.stopped_at - entry.started_at).total_seconds()|hours }}{% if entry.activity_percent is not none %} <span class="muted">{{ entry.activity_percent }}%</span>{% endif %}</td>
     <td>
       <form method="post" action="/entries/{{ entry.id }}/delete?start={{ days[0] }}" hx-confirm="Delete this time entry?" class="row-form">
         <input name="reason" required maxlength="500" pattern=".*\S.*" placeholder="Reason" aria-label="Reason for deleting">

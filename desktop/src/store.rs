@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
-use crate::api::{Project, TimeEntry};
+use crate::api::{ActivityBlock, Project, TimeEntry};
 
 /// The time entry the timer is running on.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +30,8 @@ pub struct Store {
     conn: Connection,
     /// Email of the logged-in account: new entries are stamped with it and only its entries are uploaded.
     account: Option<String>,
+    /// Whether an idle source measures input, so new entries carry activity data.
+    tracks_activity: bool,
 }
 
 /// Where the database lives, `~/.local/share/hivetime/hivetime.db` on Linux.
@@ -85,10 +87,58 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 2 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE time_entries ADD COLUMN activity_known INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE activity_blocks (
+                     client_id TEXT NOT NULL,
+                     block_start INTEGER NOT NULL,
+                     active_seconds INTEGER NOT NULL,
+                     PRIMARY KEY (client_id, block_start)
+                 );
+                 PRAGMA user_version = 3;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self {
             conn,
             account: None,
+            tracks_activity: false,
         })
+    }
+
+    /// Marks new entries as measured by an idle source, or not.
+    pub fn set_tracks_activity(&mut self, tracks: bool) {
+        self.tracks_activity = tracks;
+    }
+
+    /// Adds seconds with input to a 10-minute block of the running entry; nothing when none runs.
+    pub fn add_active(&self, block_start: i64, seconds: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO activity_blocks (client_id, block_start, active_seconds)
+             SELECT client_id, ?1, ?2 FROM time_entries WHERE stopped_at IS NULL
+             ON CONFLICT (client_id, block_start) DO UPDATE
+             SET active_seconds = active_seconds + excluded.active_seconds",
+            (block_start, seconds),
+        )?;
+        Ok(())
+    }
+
+    /// The activity blocks of an entry, oldest first.
+    fn activity(&self, client_id: &str) -> rusqlite::Result<Vec<ActivityBlock>> {
+        self.conn
+            .prepare(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', block_start, 'unixepoch'), active_seconds
+                 FROM activity_blocks WHERE client_id = ?1 ORDER BY block_start",
+            )?
+            .query_map([client_id], |row| {
+                Ok(ActivityBlock {
+                    block_start: row.get(0)?,
+                    active_seconds: row.get(1)?,
+                })
+            })?
+            .collect()
     }
 
     /// Sets the account new entries belong to and whose entries are uploaded.
@@ -100,6 +150,40 @@ impl Store {
     pub fn clear_projects(&self) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM projects_cache", [])?;
         Ok(())
+    }
+
+    /// The Unix second the local day of `now` began, as the system clock's timezone says.
+    pub fn local_midnight(&self, now: i64) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT CAST(strftime('%s', ?1, 'unixepoch', 'localtime', 'start of day', 'utc') AS INTEGER)",
+            [now],
+            |row| row.get(0),
+        )
+    }
+
+    /// Seconds tracked today per task by the current account, the running entry counted up to `now`.
+    pub fn today_by_task(&self, now: i64) -> rusqlite::Result<std::collections::HashMap<i64, i64>> {
+        self.seconds_by_task(self.local_midnight(now)?, now)
+    }
+
+    /// Seconds per task tracked between `since` and `now` by the current account on this computer.
+    pub fn seconds_by_task(
+        &self,
+        since: i64,
+        now: i64,
+    ) -> rusqlite::Result<std::collections::HashMap<i64, i64>> {
+        let midnight = since;
+        self.conn
+            .prepare(
+                "SELECT task_id, SUM(MIN(COALESCE(stopped_at, ?2), ?2) - MAX(started_at, ?1))
+                 FROM time_entries
+                 WHERE COALESCE(stopped_at, ?2) > ?1 AND (account IS NULL OR account = ?3)
+                 GROUP BY task_id",
+            )?
+            .query_map((midnight, now, &self.account), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect()
     }
 
     /// Replaces the cached projects and tasks with what the server sent.
@@ -129,8 +213,15 @@ impl Store {
     pub fn start(&self, task_id: i64, now: i64) -> rusqlite::Result<Running> {
         self.stop(now)?;
         self.conn.execute(
-            "INSERT INTO time_entries (client_id, task_id, started_at, account) VALUES (?1, ?2, ?3, ?4)",
-            (Uuid::new_v4().to_string(), task_id, now, &self.account),
+            "INSERT INTO time_entries (client_id, task_id, started_at, account, activity_known)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            (
+                Uuid::new_v4().to_string(),
+                task_id,
+                now,
+                &self.account,
+                self.tracks_activity,
+            ),
         )?;
         Ok(Running {
             task_id,
@@ -166,24 +257,36 @@ impl Store {
 
     /// The stopped time entries of the current account the server does not have yet, oldest first.
     pub fn unsynced(&self) -> rusqlite::Result<Vec<TimeEntry>> {
-        self.conn
+        let rows: Vec<(TimeEntry, bool)> = self
+            .conn
             .prepare(
                 "SELECT client_id, task_id,
                         strftime('%Y-%m-%dT%H:%M:%SZ', started_at, 'unixepoch'),
-                        strftime('%Y-%m-%dT%H:%M:%SZ', stopped_at, 'unixepoch')
+                        strftime('%Y-%m-%dT%H:%M:%SZ', stopped_at, 'unixepoch'),
+                        activity_known
                  FROM time_entries
                  WHERE stopped_at IS NOT NULL AND synced = 0
                    AND (account IS NULL OR account = ?1)
                  ORDER BY started_at",
             )?
             .query_map([&self.account], |row| {
-                Ok(TimeEntry {
+                let entry = TimeEntry {
                     client_id: row.get(0)?,
                     task_id: row.get(1)?,
                     started_at: row.get(2)?,
                     stopped_at: row.get(3)?,
-                })
+                    activity: None,
+                };
+                Ok((entry, row.get(4)?))
             })?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(mut entry, known)| {
+                if known {
+                    entry.activity = Some(self.activity(&entry.client_id)?);
+                }
+                Ok(entry)
+            })
             .collect()
     }
 
@@ -220,7 +323,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::api::Task;
+    use crate::api::{ActivityBlock, Task};
 
     /// A database path in a fresh directory of its own.
     fn db_path(name: &str) -> PathBuf {
@@ -242,11 +345,13 @@ mod tests {
                         id: 11,
                         name: "Design".into(),
                         archived: false,
+                        ..Default::default()
                     },
                     Task {
                         id: 12,
                         name: "Old banner".into(),
                         archived: true,
+                        ..Default::default()
                     },
                 ],
             },
@@ -488,6 +593,7 @@ mod tests {
                 task_id: 11,
                 started_at: "2026-12-08T11:00:00Z".into(),
                 stopped_at: "2026-12-08T11:01:00Z".into(),
+                activity: None,
             }]
         );
     }
@@ -624,6 +730,94 @@ mod tests {
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
+        );
+    }
+
+    #[test]
+    fn active_seconds_add_up_per_block_on_the_running_entry() {
+        let mut store = Store::open(&db_path("active")).unwrap();
+        store.set_tracks_activity(true);
+        store.start(11, 1_200).unwrap();
+        store.add_active(1_200, 100).unwrap();
+        store.add_active(1_200, 50).unwrap();
+        store.add_active(1_800, 30).unwrap();
+        store.stop(1_900).unwrap();
+        let entry = store.unsynced().unwrap().remove(0);
+        assert_eq!(
+            entry.activity,
+            Some(vec![
+                ActivityBlock {
+                    block_start: "1970-01-01T00:20:00Z".into(),
+                    active_seconds: 150
+                },
+                ActivityBlock {
+                    block_start: "1970-01-01T00:30:00Z".into(),
+                    active_seconds: 30
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn an_entry_tracked_without_an_idle_source_has_no_activity_data() {
+        let store = tracked("no-activity", &[1_000]);
+        // Nothing marked this store as having an idle source.
+        assert_eq!(store.unsynced().unwrap()[0].activity, None);
+    }
+
+    #[test]
+    fn active_seconds_with_nothing_running_go_nowhere() {
+        let mut store = Store::open(&db_path("active-idle")).unwrap();
+        store.set_tracks_activity(true);
+        store.add_active(1_200, 100).unwrap();
+        store.start(11, 1_200).unwrap();
+        store.stop(1_300).unwrap();
+        assert_eq!(store.unsynced().unwrap()[0].activity, Some(vec![]));
+    }
+
+    #[test]
+    fn an_entry_with_an_idle_source_and_no_input_has_empty_activity() {
+        let mut store = Store::open(&db_path("no-input")).unwrap();
+        store.set_tracks_activity(true);
+        store.start(11, 1_000).unwrap();
+        store.stop(1_060).unwrap();
+        assert_eq!(store.unsynced().unwrap()[0].activity, Some(vec![]));
+    }
+
+    #[test]
+    fn today_adds_up_the_seconds_per_task_since_local_midnight() {
+        let store = Store::open(&db_path("today")).unwrap();
+        let now = store.local_midnight(1_796_740_000).unwrap() + 3_600;
+        // Yesterday's entry does not count; one stopped and one running entry today do.
+        store.start(11, now - 2 * 86_400).unwrap();
+        store.stop(now - 2 * 86_400 + 600).unwrap();
+        store.start(11, now - 1_800).unwrap();
+        store.stop(now - 1_200).unwrap();
+        store.start(12, now - 300).unwrap();
+        let today = store.today_by_task(now).unwrap();
+        assert_eq!(today.get(&11), Some(&600));
+        assert_eq!(today.get(&12), Some(&300));
+    }
+
+    #[test]
+    fn tracked_counts_every_day_on_this_computer() {
+        let store = Store::open(&db_path("tracked-all")).unwrap();
+        let now = store.local_midnight(1_796_740_000).unwrap() + 3_600;
+        store.start(11, now - 2 * 86_400).unwrap();
+        store.stop(now - 2 * 86_400 + 600).unwrap();
+        store.start(11, now - 300).unwrap();
+        assert_eq!(store.seconds_by_task(0, now).unwrap().get(&11), Some(&900));
+    }
+
+    #[test]
+    fn an_entry_that_began_before_midnight_counts_from_midnight() {
+        let store = Store::open(&db_path("today-midnight")).unwrap();
+        let midnight = store.local_midnight(1_796_740_000).unwrap();
+        store.start(11, midnight - 600).unwrap();
+        store.stop(midnight + 900).unwrap();
+        assert_eq!(
+            store.today_by_task(midnight + 1_000).unwrap().get(&11),
+            Some(&900)
         );
     }
 }

@@ -4,19 +4,32 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke};
 
-pub const BG: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
-pub const BG_DEEP: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0c);
-pub const CARD: Color32 = Color32::from_rgb(0x17, 0x17, 0x17);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1d);
-pub const FG: Color32 = Color32::from_rgb(0xf1, 0xf1, 0xf1);
-pub const MUTED: Color32 = Color32::from_rgb(0xa1, 0xa1, 0xa1);
-/// `#ffffff21` and `#ffffff33` of the website, already blended onto BG.
-pub const BORDER: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x2e);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x3e, 0x3e, 0x3e);
-/// Honey yellow: the running timer, the selected project and task, and Start.
-pub const PRIMARY: Color32 = Color32::from_rgb(0xff, 0xb9, 0x02);
-pub const PRIMARY_FG: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
+pub const BG: Color32 = Color32::from_rgb(0x0a, 0x0a, 0x0a);
+pub const BG_DEEP: Color32 = BG;
+/// Hovered rows and the picked task.
+pub const CARD: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
+/// The picked project.
+pub const CARD_HOVER: Color32 = Color32::from_rgb(0x16, 0x16, 0x16);
+pub const FG: Color32 = Color32::from_rgb(0xed, 0xed, 0xed);
+pub const WHITE: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+/// Task names that are not picked.
+pub const SOFT: Color32 = Color32::from_rgb(0xd0, 0xd0, 0xd0);
+/// Project names that are not picked.
+pub const DIM: Color32 = Color32::from_rgb(0xb5, 0xb5, 0xb5);
+pub const MUTED: Color32 = Color32::from_rgb(0x8c, 0x8c, 0x8c);
+/// Lines between blocks.
+pub const BORDER: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x1f);
+/// Lines between table rows.
+pub const ROW_LINE: Color32 = Color32::from_rgb(0x16, 0x16, 0x16);
+/// Outlines of inputs and outlined buttons.
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
+pub const BORDER_FOCUS: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x5a);
+/// Honey yellow, only for the running timer and Start.
+pub const PRIMARY: Color32 = Color32::from_rgb(0xf5, 0xb0, 0x14);
 pub const WARN: Color32 = Color32::from_rgb(0xff, 0x8a, 0x80);
+
+/// Corner rounding of buttons and inputs: soft, not pill-shaped.
+pub const RADIUS: u8 = 6;
 
 /// Manrope for text and IBM Plex Mono for the clock, both bundled (OFL) so nothing is fetched.
 pub fn fonts() -> FontDefinitions {
@@ -57,23 +70,36 @@ pub fn visuals() -> egui::Visuals {
     visuals.override_text_color = Some(FG);
     visuals.hyperlink_color = PRIMARY;
     visuals.warn_fg_color = WARN;
-    visuals.selection.bg_fill = PRIMARY;
-    visuals.selection.stroke = Stroke::new(1.0_f32, PRIMARY_FG);
+    visuals.selection.bg_fill = Color32::from_rgb(0x3a, 0x3a, 0x3a);
+    visuals.selection.stroke = Stroke::new(1.0_f32, FG);
     let widgets = &mut visuals.widgets;
     for (state, fill, stroke) in [
         (&mut widgets.noninteractive, BG, BORDER),
-        (&mut widgets.inactive, CARD, BORDER_STRONG),
-        (&mut widgets.hovered, CARD_HOVER, MUTED),
-        (&mut widgets.active, CARD_HOVER, PRIMARY),
+        (&mut widgets.inactive, BG, BORDER_STRONG),
+        (&mut widgets.hovered, CARD, BORDER_FOCUS),
+        (&mut widgets.active, CARD, FG),
         (&mut widgets.open, CARD, BORDER_STRONG),
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::new(1.0_f32, stroke);
-        state.corner_radius = CornerRadius::same(8);
+        state.corner_radius = CornerRadius::same(RADIUS);
     }
     widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, MUTED);
     visuals
+}
+
+/// Honey outline around a focused text field; egui draws it with `selection.stroke`, which is dark here.
+pub fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
+    if response.has_focus() {
+        let stroke = Stroke::new(2.0_f32, PRIMARY);
+        ui.painter().rect_stroke(
+            response.rect,
+            CornerRadius::same(RADIUS),
+            stroke,
+            egui::StrokeKind::Outside,
+        );
+    }
 }
 
 /// The hivetime logo as the window icon.

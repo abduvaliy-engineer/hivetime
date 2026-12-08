@@ -1,16 +1,21 @@
 //! hivetime desktop app: log in to the server, pick a task and track time on it.
 
+mod activity;
 mod api;
 mod config;
 mod store;
 mod theme;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use api::{ApiError, Project, TimeEntry, User};
+use activity::{IDLE_LIMIT, IdleAnswer, IdleEvent, Meter};
+use api::{ApiError, Project, Task, TimeEntry, User};
 use config::Config;
 use eframe::egui;
 use store::{Running, Store};
@@ -25,6 +30,10 @@ enum Reply {
     Projects(Result<Vec<Project>, ApiError>),
     /// The client id of a time entry and whether the server took it.
     Uploaded(String, Result<bool, ApiError>),
+    /// The project id and the task the server created in it.
+    TaskCreated(i64, Result<Task, ApiError>),
+    /// The id of the task the server completed.
+    TaskCompleted(i64, Result<(), ApiError>),
 }
 
 struct App {
@@ -44,6 +53,23 @@ struct App {
     uploads: std::vec::IntoIter<TimeEntry>,
     /// Unix second the next sync round is due at.
     sync_at: i64,
+    /// Measures input while an idle source exists; None means no activity is claimed.
+    meter: Option<Meter>,
+    idle_events: Option<Receiver<IdleEvent>>,
+    /// An idle span of 5 minutes or more waiting for Keep or Drop (Q43).
+    idle_prompt: Option<(i64, i64)>,
+    /// Unix second the active seconds are next written to disk.
+    flush_at: i64,
+    /// Read by the idle thread, which notifies even while the window is hidden.
+    timer_on: Arc<AtomicBool>,
+    /// Text typed into "Search projects".
+    search: String,
+    /// Name typed into "Create a task".
+    new_task: String,
+    /// Unix second the projects last came from the server.
+    last_synced: Option<i64>,
+    /// The Completed tab is open instead of Open.
+    show_completed: bool,
 }
 
 impl App {
@@ -51,6 +77,9 @@ impl App {
         let mut store = Store::open(&store_path)?;
         let config = Config::load(&config_path);
         store.set_account(config.account.as_deref());
+        // shortcut: an entry left running by a crash goes on and counts the time the app was down; sleep is covered by the idle prompt.
+        let running = store.running()?;
+        let timer_on = Arc::new(AtomicBool::new(running.is_some()));
         Ok(Self {
             config,
             config_path,
@@ -61,13 +90,98 @@ impl App {
             projects: store.projects()?,
             project: None,
             task: None,
-            // shortcut: an entry left running by a crash, or while the laptop sleeps, goes on and counts that time; end it at a last-seen time once idle detection (phase 2) records one.
-            running: store.running()?,
+            running,
             store,
             pending: None,
             uploads: Vec::new().into_iter(),
             sync_at: 0,
+            meter: None,
+            idle_events: None,
+            idle_prompt: None,
+            flush_at: 0,
+            timer_on,
+            search: String::new(),
+            new_task: String::new(),
+            last_synced: None,
+            show_completed: false,
         })
+    }
+
+    /// Starts measuring input; called once an idle source is listening.
+    fn enable_activity(&mut self, now: i64) {
+        self.meter = Some(Meter::new(now));
+        self.store.set_tracks_activity(true);
+    }
+
+    /// Writes the seconds with input since the last write to the running entry's blocks.
+    ///
+    /// Held back while the idle question is open: the answer decides which entry they belong to.
+    fn flush_activity(&mut self, now: i64) {
+        if self.idle_prompt.is_some() {
+            return;
+        }
+        let Some(meter) = self.meter.as_mut() else {
+            return;
+        };
+        for (from, to) in meter.take(now) {
+            for (block, seconds) in activity::split(from, to) {
+                if let Err(e) = self.store.add_active(block, seconds) {
+                    self.message = format!("Could not save the activity: {e}");
+                }
+            }
+        }
+    }
+
+    /// Applies what the compositor reported about input.
+    fn on_idle(&mut self, event: IdleEvent) {
+        let Some(meter) = self.meter.as_mut() else {
+            return;
+        };
+        match event {
+            IdleEvent::Idle(at) => meter.idled(at),
+            IdleEvent::Resumed(at) => {
+                let span = meter.resumed(at);
+                let started = self.running.as_ref().map(|running| running.started_at);
+                if let (Some((since, back)), Some(started), None) =
+                    (span, started, self.idle_prompt)
+                {
+                    let since = since.max(started);
+                    if back - since >= IDLE_LIMIT {
+                        // Input before the break belongs to the running entry whatever the answer.
+                        self.flush_activity(back);
+                        self.idle_prompt = Some((since, back));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keeps or drops the idle span the user was asked about.
+    fn answer_idle(&mut self, answer: IdleAnswer, now: i64) {
+        let Some((since, back)) = self.idle_prompt.take() else {
+            return;
+        };
+        let task = self.running.as_ref().map(|running| running.task_id);
+        let result = match (answer, task) {
+            (IdleAnswer::Keep, _) | (_, None) => Ok(()),
+            (IdleAnswer::DropAndContinue, Some(task)) => self.store.stop(since).and_then(|()| {
+                self.running = Some(self.store.start(task, back)?);
+                Ok(())
+            }),
+            (IdleAnswer::DropAndStop, Some(_)) => self.store.stop(since).map(|()| {
+                self.running = None;
+                // Input since the break belongs to no entry now.
+                if let Some(meter) = self.meter.as_mut() {
+                    meter.take(now);
+                }
+            }),
+        };
+        if let Err(e) = result {
+            self.message = format!("Could not save the time entry: {e}");
+        }
+        self.timer_on
+            .store(self.running.is_some(), Ordering::Relaxed);
+        self.sync_at = 0;
     }
 
     /// Starts a time entry on the picked task.
@@ -75,14 +189,20 @@ impl App {
         let Some(task_id) = self.task else {
             return;
         };
+        // Input so far belongs to the entry that was running, if any.
+        self.flush_activity(now);
         match self.store.start(task_id, now) {
             Ok(running) => self.running = Some(running),
             Err(e) => self.message = format!("Could not save the time entry: {e}"),
         }
+        self.timer_on
+            .store(self.running.is_some(), Ordering::Relaxed);
     }
 
     /// Stops the running time entry.
     fn stop_timer(&mut self, now: i64) {
+        self.flush_activity(now);
+        self.timer_on.store(false, Ordering::Relaxed);
         match self.store.stop(now) {
             Ok(()) => {
                 self.running = None;
@@ -100,6 +220,43 @@ impl App {
             Some(format!("{} / {}", project.name, task.name))
         });
         label.unwrap_or_else(|| format!("Task {task_id}"))
+    }
+
+    /// Projects that are not archived and match the search, ignoring case.
+    fn shown_projects(&self) -> Vec<&Project> {
+        let search = self.search.trim().to_lowercase();
+        let matches = |project: &&Project| project.name.to_lowercase().contains(&search);
+        self.projects
+            .iter()
+            .filter(|project| !project.archived)
+            .filter(matches)
+            .collect()
+    }
+
+    /// Asks the server to add the typed task to the picked project (Q55).
+    fn create_task(&mut self, ctx: &egui::Context) {
+        let name = self.new_task.trim().to_string();
+        let Some(project_id) = self.project.filter(|_| !name.is_empty()) else {
+            return;
+        };
+        self.new_task.clear();
+        self.request_as_user(ctx, move |url, token| {
+            Reply::TaskCreated(project_id, api::create_task(url, token, project_id, &name))
+        });
+    }
+
+    /// Asks the server to complete a task (Q57).
+    fn complete_task(&mut self, ctx: &egui::Context, task_id: i64) {
+        self.request_as_user(ctx, move |url, token| {
+            Reply::TaskCompleted(task_id, api::complete_task(url, token, task_id))
+        });
+    }
+
+    /// Caches the projects after a task changed, so a restart offline shows the change.
+    fn save_projects(&mut self) {
+        if let Err(e) = self.store.save_projects(&self.projects) {
+            self.message = format!("Could not save the projects: {e}");
+        }
     }
 
     /// Runs a blocking API call off the UI thread so the window stays responsive.
@@ -212,6 +369,7 @@ impl App {
                     self.message = format!("Could not save the projects: {e}");
                 }
                 self.projects = projects;
+                self.last_synced = Some(now());
                 match self.store.unsynced() {
                     Ok(entries) => self.uploads = entries.into_iter(),
                     Err(e) => self.message = format!("Could not read the time entries: {e}"),
@@ -229,9 +387,34 @@ impl App {
                 self.message = "The server refused a time entry, it stays on this computer".into();
                 self.upload_next(ctx);
             }
+            Reply::TaskCreated(project_id, Ok(task)) => {
+                let task_id = task.id;
+                if let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) {
+                    project.tasks.push(task);
+                }
+                if self.project == Some(project_id) {
+                    self.task = Some(task_id);
+                }
+                self.save_projects();
+            }
+            Reply::TaskCompleted(task_id, Ok(())) => {
+                let mut tasks = self
+                    .projects
+                    .iter_mut()
+                    .flat_map(|project| &mut project.tasks);
+                if let Some(task) = tasks.find(|task| task.id == task_id) {
+                    task.archived = true;
+                }
+                if self.task == Some(task_id) {
+                    self.task = None;
+                }
+                self.save_projects();
+            }
             Reply::Me(Err(ApiError::Unauthorized))
             | Reply::Projects(Err(ApiError::Unauthorized))
-            | Reply::Uploaded(_, Err(ApiError::Unauthorized)) => {
+            | Reply::Uploaded(_, Err(ApiError::Unauthorized))
+            | Reply::TaskCreated(_, Err(ApiError::Unauthorized))
+            | Reply::TaskCompleted(_, Err(ApiError::Unauthorized)) => {
                 self.log_out();
                 self.message = "The server no longer accepts this login, log in again".into();
             }
@@ -239,103 +422,787 @@ impl App {
             Reply::Login(Err(ApiError::Other(e)))
             | Reply::Me(Err(ApiError::Other(e)))
             | Reply::Projects(Err(ApiError::Other(e)))
-            | Reply::Uploaded(_, Err(ApiError::Other(e))) => self.message = e,
+            | Reply::Uploaded(_, Err(ApiError::Other(e)))
+            | Reply::TaskCreated(_, Err(ApiError::Other(e)))
+            | Reply::TaskCompleted(_, Err(ApiError::Other(e))) => self.message = e,
         }
     }
 
+    /// The login card: logo, email, password and one Log in button; the server URL stays in the config file.
     fn login_form(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let busy = self.pending.is_some();
+        // Loaded outside memory_mut: load_texture takes the same context lock and would deadlock.
+        let id = egui::Id::new("logo");
+        let logo = ctx
+            .data(|data| data.get_temp::<egui::TextureHandle>(id))
+            .unwrap_or_else(|| {
+                let icon = theme::icon();
+                let size = [icon.width as usize, icon.height as usize];
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+                let texture = ctx.load_texture("logo", image, egui::TextureOptions::LINEAR);
+                ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+                texture
+            });
+        ui.add(egui::Image::new(&logo).fit_to_exact_size(egui::vec2(56.0, 56.0)));
+        ui.add_space(20.0);
+        ui.label(
+            egui::RichText::new("Log in to hivetime")
+                .size(22.0)
+                .strong(),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("Track time on your project tasks")
+                .size(13.0)
+                .color(theme::MUTED),
+        );
+        ui.add_space(28.0);
         ui.add_enabled_ui(!busy, |ui| {
-            let label = ui.label("Server URL");
-            ui.text_edit_singleline(&mut self.config.server_url)
-                .labelled_by(label.id);
-            let label = ui.label("Email");
-            ui.text_edit_singleline(&mut self.email)
-                .labelled_by(label.id);
-            let label = ui.label("Password");
-            let password = ui
-                .add(egui::TextEdit::singleline(&mut self.password).password(true))
-                .labelled_by(label.id);
-            let enter =
-                password.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if ui.button("Log in").clicked() || enter {
-                self.log_in(ctx);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let field =
+                    |ui: &mut egui::Ui, name: &str, text: &mut String, hint: &str, secret: bool| {
+                        let label =
+                            ui.label(egui::RichText::new(name).size(13.0).color(theme::DIM));
+                        let response = ui
+                            .add(
+                                egui::TextEdit::singleline(text)
+                                    .password(secret)
+                                    .hint_text(egui::RichText::new(hint).color(theme::MUTED))
+                                    .margin(egui::Margin::symmetric(12, 11))
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                        theme::focus_ring(ui, &response);
+                        response
+                    };
+                field(ui, "Email", &mut self.email, "you@example.com", false);
+                ui.add_space(8.0);
+                let password = field(ui, "Password", &mut self.password, "Your password", true);
+                ui.add_space(16.0);
+                let enter =
+                    password.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let label = if busy { "Logging in..." } else { "Log in" };
+                let button =
+                    filled_button(label, 44.0).min_size(egui::vec2(ui.available_width(), 44.0));
+                // A button's text follows the layout's alignment; centred here.
+                let clicked = ui.vertical_centered(|ui| ui.add(button).clicked()).inner;
+                if clicked || enter {
+                    self.log_in(ctx);
+                }
+            });
+        });
+        if !self.message.is_empty() {
+            ui.add_space(14.0);
+            ui.colored_label(theme::WARN, &self.message);
+        }
+    }
+
+    /// Picks a task and starts the timer on it, ending whatever entry was running.
+    fn start_task(&mut self, task_id: i64, now: i64) {
+        self.task = Some(task_id);
+        self.start_timer(now);
+    }
+
+    /// Shows a task in the right column; a running timer goes on untouched.
+    fn pick_task(&mut self, task_id: i64) {
+        self.task = Some(task_id);
+    }
+
+    /// Tasks of the picked project on the open tab, or the completed ones.
+    fn shown_tasks(&self) -> Vec<&Task> {
+        let picked = self.projects.iter().filter(|p| Some(p.id) == self.project);
+        let tasks = picked.flat_map(|project| &project.tasks);
+        tasks
+            .filter(|task| task.archived == self.show_completed)
+            .collect()
+    }
+
+    /// The project name and task of a task id, if it is in the cached projects.
+    fn find_task(&self, task_id: i64) -> Option<(String, Task)> {
+        self.projects.iter().find_map(|project| {
+            let task = project.tasks.iter().find(|task| task.id == task_id)?;
+            Some((project.name.clone(), task.clone()))
+        })
+    }
+
+    /// Three columns as in the design: timer and projects, the project's tasks, the picked task.
+    fn signed_in(&mut self, ctx: &egui::Context) {
+        let now = now();
+        let today = self.store.today_by_task(now).unwrap_or_default();
+        let tracked = self.store.seconds_by_task(0, now).unwrap_or_default();
+        egui::SidePanel::left("projects")
+            .exact_width(280.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme::BG))
+            .show(ctx, |ui| {
+                egui::TopBottomPanel::bottom("account")
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 16)))
+                    .show_inside(ui, |ui| self.account_footer(ui));
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new())
+                    .show_inside(ui, |ui| {
+                        self.idle_question(ui);
+                        self.timer(ui);
+                        section(ui, egui::Margin::symmetric(20, 14), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Today").size(13.0).color(theme::MUTED),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(hours(today.values().sum()))
+                                                .monospace()
+                                                .size(14.0),
+                                        );
+                                    },
+                                );
+                            });
+                        });
+                        self.project_list(ui, &today);
+                    });
+            });
+        egui::SidePanel::right("task")
+            .exact_width(340.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(24, 28)),
+            )
+            .show(ctx, |ui| self.task_detail(ctx, ui, &tracked));
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(32, 28)),
+            )
+            .show(ctx, |ui| self.task_pane(ctx, ui, &tracked));
+    }
+
+    /// "Last synced", who is logged in, and Log out, pinned to the bottom of the left column.
+    fn account_footer(&mut self, ui: &mut egui::Ui) {
+        let synced = self.last_synced.map_or("Not synced yet".into(), |at| {
+            format!("Last synced {}", local_time(at))
+        });
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(synced).size(12.0).color(theme::MUTED));
+            if self.pending.is_some() {
+                ui.spinner();
             }
         });
-        if busy {
-            ui.spinner();
-        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let (email, role) = match &self.user {
+                Some(user) => (user.email.clone(), format!("{:?}", user.role)),
+                None => (
+                    self.config.account.clone().unwrap_or_default(),
+                    String::new(),
+                ),
+            };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let out =
+                    egui::Button::new(egui::RichText::new("Log out").size(13.0).color(theme::DIM))
+                        .min_size(egui::vec2(0.0, 32.0));
+                if ui.add(out).clicked() {
+                    self.log_out();
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(egui::Label::new(egui::RichText::new(email).size(13.0)).truncate());
+                    ui.label(egui::RichText::new(role).size(12.0).color(theme::MUTED));
+                });
+            });
+        });
     }
 
-    fn signed_in(&mut self, ui: &mut egui::Ui) {
-        if let Some(user) = &self.user {
-            ui.label(format!("Logged in as {}", user.email));
-            ui.label(format!("{:?} of {}", user.role, user.organization.name));
-        } else if self.pending.is_some() {
-            ui.spinner();
-        } else {
-            ui.label("Logged in");
-        }
-        ui.label(&self.config.server_url);
-        if ui.button("Log out").clicked() {
-            self.log_out();
-        }
-        ui.separator();
-        self.timer(ui);
-    }
-
-    /// The running time entry with Stop, or the project and task to pick with Start.
-    fn timer(&mut self, ui: &mut egui::Ui) {
-        if let Some(running) = &self.running {
-            ui.label(self.task_label(running.task_id));
-            // The one bold element of the window: the running clock in honey yellow.
-            ui.label(
-                egui::RichText::new(clock(now() - running.started_at))
-                    .monospace()
-                    .size(40.0)
-                    .color(theme::PRIMARY),
+    /// The idle question of Q43, shown above the timer until answered.
+    fn idle_question(&mut self, ui: &mut egui::Ui) {
+        let Some((since, back)) = self.idle_prompt else {
+            return;
+        };
+        section(ui, egui::Margin::same(20), |ui| {
+            let text = format!(
+                "You were idle {} min ({} to {}).",
+                (back - since) / 60,
+                local_time(since),
+                local_time(back)
             );
+            ui.label(egui::RichText::new(text).strong().color(theme::PRIMARY));
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(filled_button("Keep", 32.0)).clicked() {
+                    self.answer_idle(IdleAnswer::Keep, now());
+                }
+                if ui.button("Drop and continue").clicked() {
+                    self.answer_idle(IdleAnswer::DropAndContinue, now());
+                }
+                if ui.button("Drop and stop").clicked() {
+                    self.answer_idle(IdleAnswer::DropAndStop, now());
+                }
+            });
+        });
+    }
+
+    /// The clock with the square start/stop button, and what it tracks.
+    fn timer(&mut self, ui: &mut egui::Ui) {
+        let running = self
+            .running
+            .as_ref()
+            .map(|running| (running.task_id, now() - running.started_at));
+        if running.is_some() {
             // The clock on screen moves once a second.
             ui.ctx().request_repaint_after(Duration::from_secs(1));
-            if ui.button("Stop").clicked() {
-                self.stop_timer(now());
+        }
+        let shown = running
+            .map(|(task_id, _)| task_id)
+            .or(self.task)
+            .and_then(|id| self.find_task(id));
+        section(ui, egui::Margin::same(20), |ui| {
+            ui.horizontal(|ui| {
+                let color = if running.is_some() {
+                    theme::PRIMARY
+                } else {
+                    theme::FG
+                };
+                let seconds = running.map_or(0, |(_, seconds)| seconds);
+                ui.label(
+                    egui::RichText::new(clock(seconds))
+                        .monospace()
+                        .size(28.0)
+                        .color(color),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (fill, label) = if running.is_some() {
+                        (theme::FG, "Stop timer")
+                    } else {
+                        (theme::PRIMARY, "Start timer")
+                    };
+                    let enabled = running.is_some() || self.task.is_some();
+                    let icon = if running.is_some() {
+                        Icon::Pause
+                    } else {
+                        Icon::Play
+                    };
+                    if icon_button(ui, 44.0, icon, fill, fill, theme::BG, enabled, label).clicked()
+                    {
+                        if running.is_some() {
+                            self.stop_timer(now());
+                        } else {
+                            self.start_timer(now());
+                        }
+                    }
+                });
+            });
+            ui.add_space(14.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            match shown {
+                Some((project, task)) => {
+                    ui.add(egui::Label::new(egui::RichText::new(task.name).strong()).truncate());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(project).size(13.0).color(theme::MUTED),
+                        )
+                        .truncate(),
+                    );
+                }
+                // A running entry on a task no longer cached still says which task it is.
+                None => match running {
+                    Some((task_id, _)) => {
+                        ui.label(egui::RichText::new(self.task_label(task_id)).strong());
+                    }
+                    None => {
+                        ui.label(egui::RichText::new("Pick a task to track").color(theme::MUTED));
+                    }
+                },
             }
+        });
+    }
+
+    /// Organization name, search, and every project with the time tracked on it today.
+    fn project_list(&mut self, ui: &mut egui::Ui, today: &HashMap<i64, i64>) {
+        let margin = egui::Margin {
+            left: 12,
+            right: 12,
+            top: 20,
+            bottom: 12,
+        };
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            if let Some(user) = &self.user {
+                let name = egui::RichText::new(user.organization.name.to_uppercase())
+                    .size(11.0)
+                    .extra_letter_spacing(0.9)
+                    .color(theme::MUTED);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(name);
+                });
+            }
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text(
+                        egui::RichText::new("Search projects")
+                            .size(13.0)
+                            .color(theme::MUTED),
+                    )
+                    .font(egui::FontId::proportional(13.0))
+                    .margin(egui::Margin::symmetric(10, 8))
+                    .desired_width(f32::INFINITY),
+            );
+            theme::focus_ring(ui, &search);
+            let rows: Vec<_> = self
+                .shown_projects()
+                .into_iter()
+                .map(|project| {
+                    let seconds = project
+                        .tasks
+                        .iter()
+                        .filter_map(|task| today.get(&task.id))
+                        .sum::<i64>();
+                    (project.id, project.name.clone(), seconds)
+                })
+                .collect();
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    for (id, name, seconds) in rows {
+                        let picked = self.project == Some(id);
+                        let row = ui.allocate_response(
+                            egui::vec2(ui.available_width(), 40.0),
+                            egui::Sense::click(),
+                        );
+                        row.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                picked,
+                                &name,
+                            )
+                        });
+                        let painter = ui.painter_at(row.rect);
+                        if picked || row.hovered() || row.has_focus() {
+                            painter.rect_filled(
+                                row.rect,
+                                0,
+                                if picked {
+                                    theme::CARD_HOVER
+                                } else {
+                                    theme::CARD
+                                },
+                            );
+                        }
+                        if picked || row.has_focus() {
+                            let bar = egui::Rect::from_min_size(
+                                row.rect.min,
+                                egui::vec2(2.0, row.rect.height()),
+                            );
+                            painter.rect_filled(bar, 0, theme::FG);
+                        }
+                        let (color, time_color) = if picked {
+                            (theme::WHITE, theme::FG)
+                        } else {
+                            (theme::DIM, theme::MUTED)
+                        };
+                        let name_rect = row
+                            .rect
+                            .shrink2(egui::vec2(10.0, 0.0))
+                            .with_max_x(row.rect.right() - 56.0);
+                        let galley = painter.layout(
+                            name.clone(),
+                            egui::FontId::proportional(14.0),
+                            color,
+                            name_rect.width(),
+                        );
+                        let galley_pos = egui::pos2(
+                            name_rect.left(),
+                            row.rect.center().y - galley.size().y / 2.0,
+                        );
+                        ui.painter_at(name_rect).galley(galley_pos, galley, color);
+                        painter.text(
+                            row.rect.right_center() - egui::vec2(8.0, 0.0),
+                            egui::Align2::RIGHT_CENTER,
+                            hours(seconds),
+                            egui::FontId::monospace(12.0),
+                            time_color,
+                        );
+                        if row.clicked() && !picked {
+                            self.project = Some(id);
+                            self.task = None;
+                            self.show_completed = false;
+                        }
+                    }
+                });
+        });
+    }
+
+    /// The picked project's tasks: tabs, add a task, and the table with a play button per row.
+    fn task_pane(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, tracked: &HashMap<i64, i64>) {
+        let Some(project) = self
+            .projects
+            .iter()
+            .find(|p| Some(p.id) == self.project)
+            .cloned()
+        else {
+            ui.label(egui::RichText::new("Tasks").size(12.0).color(theme::MUTED));
+            ui.label(
+                egui::RichText::new("Pick a project on the left")
+                    .size(20.0)
+                    .strong(),
+            );
+            ui.colored_label(theme::WARN, &self.message);
+            return;
+        };
+        let open = project.tasks.iter().filter(|task| !task.archived).count();
+        let header = ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(egui::RichText::new("Tasks").size(12.0).color(theme::MUTED));
+                ui.label(egui::RichText::new(&project.name).size(20.0).strong());
+                ui.add_space(10.0);
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                let mut underlined = None;
+                for (label, completed) in [
+                    ("Completed".to_string(), true),
+                    (format!("Open {open}"), false),
+                ] {
+                    let picked = self.show_completed == completed;
+                    let response = tab(ui, &label, picked);
+                    if response.clicked() {
+                        self.show_completed = completed;
+                    }
+                    if picked || response.has_focus() {
+                        underlined = Some(response.rect.x_range());
+                    }
+                }
+                underlined
+            })
+            .inner
+        });
+        // The picked tab's underline lies on the header line itself, as in the design.
+        let line = header.response.rect;
+        let painter = ui.painter();
+        painter.hline(
+            line.x_range(),
+            line.bottom(),
+            egui::Stroke::new(1.0_f32, theme::BORDER),
+        );
+        if let Some(x_range) = header.inner {
+            painter.hline(
+                x_range,
+                line.bottom(),
+                egui::Stroke::new(1.0_f32, theme::FG),
+            );
+        }
+        ui.add_space(20.0);
+        let busy = self.pending.is_some();
+        if !self.show_completed {
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_task)
+                        .hint_text(
+                            egui::RichText::new("Add a task and press Enter").color(theme::MUTED),
+                        )
+                        .margin(egui::Margin::symmetric(12, 11))
+                        .desired_width(ui.available_width() - 104.0),
+                );
+                theme::focus_ring(ui, &field);
+                let enter =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let ready = !busy && !self.new_task.trim().is_empty();
+                let add = ui.add_enabled(ready, filled_button("Add task", 40.0));
+                if (add.clicked() || enter) && ready {
+                    self.create_task(ctx);
+                }
+            });
+            ui.add_space(20.0);
+        }
+        if !self.message.is_empty() {
+            ui.colored_label(theme::WARN, &self.message);
+        }
+        self.task_table(ui, tracked);
+    }
+
+    /// The task table: play button, name, time tracked on this computer, last update.
+    fn task_table(&mut self, ui: &mut egui::Ui, tracked: &HashMap<i64, i64>) {
+        let columns =
+            |rect: egui::Rect| (rect.left() + 48.0, rect.right() - 118.0, rect.right() - 8.0);
+        let head = ui.allocate_space(egui::vec2(ui.available_width(), 34.0)).1;
+        let (name_x, tracked_x, updated_x) = columns(head);
+        let small = egui::FontId::proportional(11.0);
+        let painter = ui.painter();
+        painter.text(
+            egui::pos2(name_x, head.center().y),
+            egui::Align2::LEFT_CENTER,
+            "TASK",
+            small.clone(),
+            theme::MUTED,
+        );
+        painter.text(
+            egui::pos2(tracked_x, head.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "TRACKED",
+            small.clone(),
+            theme::MUTED,
+        );
+        painter.text(
+            egui::pos2(updated_x, head.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "UPDATED",
+            small,
+            theme::MUTED,
+        );
+        painter.hline(
+            head.x_range(),
+            head.bottom(),
+            egui::Stroke::new(1.0_f32, theme::BORDER),
+        );
+        let tasks: Vec<Task> = self.shown_tasks().into_iter().cloned().collect();
+        if tasks.is_empty() {
+            ui.add_space(16.0);
+            let empty = if self.show_completed {
+                "No completed tasks yet"
+            } else {
+                "No open tasks. Add one above."
+            };
+            ui.label(egui::RichText::new(empty).color(theme::MUTED));
             return;
         }
-        // Rows instead of drop-downs: the list of an egui drop-down takes no keyboard focus.
-        ui.label("Project");
-        ui.horizontal_wrapped(|ui| {
-            for project in self.projects.iter().filter(|project| !project.archived) {
-                let pick = ui.selectable_value(&mut self.project, Some(project.id), &project.name);
-                if pick.changed() {
-                    self.task = None;
+        let active = self.running.as_ref().map(|running| running.task_id);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        // The list scrolls on its own, so the header and the add field stay in sight.
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .show(ui, |ui| {
+                for task in &tasks {
+                    let picked = self.task == Some(task.id);
+                    let running = active == Some(task.id);
+                    let row = ui.allocate_response(
+                        egui::vec2(ui.available_width(), 44.0),
+                        egui::Sense::click(),
+                    );
+                    row.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            true,
+                            picked,
+                            &task.name,
+                        )
+                    });
+                    let painter = ui.painter_at(row.rect);
+                    if picked || row.hovered() || row.has_focus() {
+                        painter.rect_filled(row.rect, 0, theme::CARD);
+                    }
+                    if picked || row.has_focus() {
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                row.rect.min,
+                                egui::vec2(2.0, row.rect.height()),
+                            ),
+                            0,
+                            theme::FG,
+                        );
+                    }
+                    painter.hline(
+                        row.rect.x_range(),
+                        row.rect.bottom() - 0.5,
+                        egui::Stroke::new(1.0_f32, theme::ROW_LINE),
+                    );
+                    let (name_x, tracked_x, updated_x) = columns(row.rect);
+                    let name_rect =
+                        egui::Rect::from_x_y_ranges(name_x..=tracked_x - 100.0, row.rect.y_range());
+                    let color = if picked { theme::WHITE } else { theme::SOFT };
+                    let galley = painter.layout(
+                        task.name.clone(),
+                        egui::FontId::proportional(14.0),
+                        color,
+                        f32::INFINITY,
+                    );
+                    let at = egui::pos2(
+                        name_rect.left(),
+                        row.rect.center().y - galley.size().y / 2.0,
+                    );
+                    ui.painter_at(name_rect).galley(at, galley, color);
+                    let time_color = if running {
+                        theme::PRIMARY
+                    } else {
+                        theme::MUTED
+                    };
+                    let seconds = tracked.get(&task.id).copied().unwrap_or(0);
+                    painter.text(
+                        egui::pos2(tracked_x, row.rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        hours(seconds),
+                        egui::FontId::monospace(13.0),
+                        time_color,
+                    );
+                    painter.text(
+                        egui::pos2(updated_x, row.rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        month_day(&task.updated_at, false),
+                        egui::FontId::proportional(13.0),
+                        theme::MUTED,
+                    );
+                    if row.clicked() {
+                        self.pick_task(task.id);
+                    }
+                    if self.show_completed {
+                        continue;
+                    }
+                    // The play button sits on the row and wins its own clicks.
+                    let play = egui::Rect::from_center_size(
+                        egui::pos2(row.rect.left() + 21.0, row.rect.center().y),
+                        egui::vec2(26.0, 26.0),
+                    );
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(play));
+                    let (fill, stroke, icon, label) = if running {
+                        (
+                            theme::PRIMARY,
+                            theme::PRIMARY,
+                            Icon::Pause,
+                            format!("Stop timer on {}", task.name),
+                        )
+                    } else {
+                        let dim = if row.hovered() || row.has_focus() {
+                            1.0
+                        } else {
+                            0.4
+                        };
+                        (
+                            egui::Color32::TRANSPARENT,
+                            egui::Color32::from_gray(0x33).gamma_multiply(dim),
+                            Icon::Play,
+                            format!("Start timer on {}", task.name),
+                        )
+                    };
+                    let glyph = if running { theme::BG } else { theme::FG };
+                    if icon_button(&mut child, 26.0, icon, fill, stroke, glyph, true, &label)
+                        .clicked()
+                    {
+                        if running {
+                            self.stop_timer(now());
+                        } else {
+                            self.start_task(task.id, now());
+                        }
+                    }
                 }
-            }
-        });
-        ui.label("Task");
-        ui.horizontal_wrapped(|ui| {
-            let picked = self.projects.iter().find(|p| Some(p.id) == self.project);
-            for task in picked.iter().flat_map(|project| &project.tasks) {
-                if !task.archived {
-                    ui.selectable_value(&mut self.task, Some(task.id), &task.name);
-                }
-            }
-        });
-        let label = egui::RichText::new("Start")
-            .strong()
-            .color(theme::PRIMARY_FG);
-        let start = ui.add_enabled(
-            self.task.is_some(),
-            egui::Button::new(label).fill(theme::PRIMARY),
+            });
+    }
+
+    /// The picked task: Start or Stop, Complete, time tracked, last update and description.
+    fn task_detail(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, tracked: &HashMap<i64, i64>) {
+        let Some((project, task)) = self.task.and_then(|id| self.find_task(id)) else {
+            ui.label(egui::RichText::new("Pick a task to see it here").color(theme::MUTED));
+            return;
+        };
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.add(
+            egui::Label::new(egui::RichText::new(project).size(12.0).color(theme::MUTED))
+                .truncate(),
         );
-        if start.clicked() {
-            self.start_timer(now());
+        ui.add(egui::Label::new(egui::RichText::new(&task.name).size(18.0).strong()).wrap());
+        ui.add_space(18.0);
+        let running = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.task_id == task.id);
+        let busy = self.pending.is_some();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if !task.archived {
+                let label = if running { "Stop timer" } else { "Start timer" };
+                let width = ui.available_width() - 108.0;
+                let start = filled_button(label, 40.0).min_size(egui::vec2(width, 40.0));
+                if ui.add(start).clicked() {
+                    if running {
+                        self.stop_timer(now());
+                    } else {
+                        self.start_task(task.id, now());
+                    }
+                }
+                // A running task is stopped first, so its time entry does not point at a completed task mid-way.
+                let complete = egui::Button::new("Complete").min_size(egui::vec2(100.0, 40.0));
+                if ui.add_enabled(!busy && !running, complete).clicked() {
+                    self.complete_task(ctx, task.id);
+                }
+            } else {
+                ui.label(egui::RichText::new("Completed").color(theme::MUTED));
+            }
+        });
+        ui.add_space(18.0);
+        let seconds = tracked.get(&task.id).copied().unwrap_or(0);
+        let rows = [
+            ("Tracked", hours(seconds), true),
+            ("Updated", month_day(&task.updated_at, true), false),
+        ];
+        let top = ui.cursor().top();
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            top,
+            egui::Stroke::new(1.0_f32, theme::BORDER),
+        );
+        for (term, value, mono) in rows {
+            let line = ui.horizontal(|ui| {
+                ui.set_min_height(42.0);
+                ui.label(egui::RichText::new(term).size(13.0).color(theme::MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let text = egui::RichText::new(value).size(13.0);
+                    ui.label(if mono { text.monospace() } else { text });
+                });
+            });
+            let rect = line.response.rect;
+            ui.painter().hline(
+                rect.x_range(),
+                rect.bottom() + 3.0,
+                egui::Stroke::new(1.0_f32, theme::BORDER),
+            );
         }
+        ui.add_space(24.0);
+        ui.label(
+            egui::RichText::new("Description")
+                .size(12.0)
+                .color(theme::MUTED),
+        );
+        // shortcut: read-only; editing descriptions in the app needs a server rule for Members first.
+        egui::Frame::new()
+            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
+            .corner_radius(theme::RADIUS)
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(100.0);
+                match task.description.as_deref() {
+                    Some(text) => ui.label(text),
+                    None => ui.label(egui::RichText::new("No description").color(theme::MUTED)),
+                };
+            });
     }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let events: Vec<_> = self
+            .idle_events
+            .iter()
+            .flat_map(Receiver::try_iter)
+            .collect();
+        let asked = self.idle_prompt.is_some();
+        for event in events {
+            self.on_idle(event);
+        }
+        if !asked && self.idle_prompt.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if now() >= self.flush_at {
+            // shortcut: active seconds reach the disk once a minute, so a crash loses up to a minute of them.
+            self.flush_activity(now());
+            self.flush_at = now() + SYNC_EVERY;
+        }
         match self.pending.as_ref().map(Receiver::try_recv) {
             Some(Ok(reply)) => {
                 self.pending = None;
@@ -347,22 +1214,177 @@ impl eframe::App for App {
         self.sync_when_due(ctx, now());
         // shortcut: a round starts only when the window repaints, and a compositor may not repaint a hidden window; sync from a thread of its own if entries must go up while the app is out of sight.
         ctx.request_repaint_after(Duration::from_secs(SYNC_EVERY as u64));
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("hivetime");
-            ui.add_space(8.0);
-            if self.config.token.is_some() {
-                self.signed_in(ui);
-            } else {
-                self.login_form(ctx, ui);
-            }
-            ui.colored_label(ui.visuals().warn_fg_color, &self.message);
-        });
+        if self.config.token.is_some() {
+            self.signed_in(ctx);
+            return;
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG))
+            .show(ctx, |ui| {
+                // The card is about 400 px tall; this centres it in the window.
+                ui.add_space(((ui.available_height() - 400.0) / 2.0).max(24.0));
+                ui.vertical_centered(|ui| {
+                    ui.set_max_width(340.0);
+                    self.login_form(ctx, ui);
+                });
+            });
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // A closed app tracks nothing, so the time entry ends here.
         self.stop_timer(now());
     }
+}
+
+/// A Unix second as the local `HH:MM` the user sees on their clock.
+fn local_time(seconds: i64) -> String {
+    // shortcut: no timezone crate; `date` turns the second into local time, fine for a prompt shown at a human pace.
+    std::process::Command::new("date")
+        .args(["-d", &format!("@{seconds}"), "+%H:%M"])
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.trim().to_string())
+        .unwrap_or_else(|| clock(seconds % 86_400)[..5].to_string())
+}
+
+/// A padded block of the left column with a 1 px line under it.
+fn section<R>(ui: &mut egui::Ui, margin: egui::Margin, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let inner = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    });
+    let rect = inner.response.rect;
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        egui::Stroke::new(1.0_f32, theme::BORDER),
+    );
+    inner.inner
+}
+
+/// The light filled button of the design, for the main action of a block.
+fn filled_button(label: &str, height: f32) -> egui::Button<'static> {
+    let text = egui::RichText::new(label.to_string())
+        .strong()
+        .color(theme::BG);
+    egui::Button::new(text)
+        .fill(theme::FG)
+        .stroke(egui::Stroke::new(1.0_f32, theme::FG))
+        .min_size(egui::vec2(0.0, height))
+}
+
+/// A text tab; the caller draws the underline of the picked one on the header line.
+fn tab(ui: &mut egui::Ui, label: &str, picked: bool) -> egui::Response {
+    let color = if picked { theme::FG } else { theme::MUTED };
+    let button = egui::Button::new(egui::RichText::new(label).size(13.0).color(color))
+        .frame(false)
+        .min_size(egui::vec2(0.0, 40.0));
+    ui.add(button)
+}
+
+/// The icon drawn on a timer button.
+#[derive(Clone, Copy)]
+enum Icon {
+    Play,
+    Pause,
+}
+
+/// A square button with a drawn play or pause icon; drawn shapes need no font glyph.
+#[allow(clippy::too_many_arguments)]
+fn icon_button(
+    ui: &mut egui::Ui,
+    size: f32,
+    icon: Icon,
+    fill: egui::Color32,
+    stroke: egui::Color32,
+    glyph: egui::Color32,
+    enabled: bool,
+    label: &str,
+) -> egui::Response {
+    let fade = if enabled { 1.0 } else { 0.4 };
+    // Allocated at an exact size: egui's Button stretches to its minimum height and padding.
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), sense);
+    let response = response.on_hover_text(label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    // About a quarter of the side: a soft square, 10 px on the 44 px timer button.
+    let radius = (size * 0.23).round() as u8;
+    let lift = if enabled && response.hovered() {
+        1.15
+    } else {
+        1.0
+    };
+    ui.painter().rect(
+        rect,
+        radius,
+        fill.gamma_multiply(fade * lift),
+        egui::Stroke::new(1.0_f32, stroke.gamma_multiply(fade)),
+        egui::StrokeKind::Inside,
+    );
+    let (c, h) = (response.rect.center(), size * 0.16);
+    let color = glyph.gamma_multiply(fade);
+    let painter = ui.painter();
+    match icon {
+        Icon::Play => {
+            let points = vec![
+                c + egui::vec2(-0.6 * h, -h),
+                c + egui::vec2(h, 0.0),
+                c + egui::vec2(-0.6 * h, h),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        Icon::Pause => {
+            for (left, right) in [(-0.85, -0.2), (0.2, 0.85)] {
+                let bar = egui::Rect::from_min_max(
+                    c + egui::vec2(left * h, -h),
+                    c + egui::vec2(right * h, h),
+                );
+                painter.rect_filled(bar, 0, color);
+            }
+        }
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            response.rect.expand(2.0),
+            radius + 2,
+            egui::Stroke::new(1.0_f32, theme::FG),
+            egui::StrokeKind::Outside,
+        );
+    }
+    response
+}
+
+/// A server date as `Dec 8`, or `Dec 8, 2026` with the year.
+fn month_day(stamp: &Option<String>, with_year: bool) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    // shortcut: the UTC date; switch to local time if people near midnight find it confusing.
+    let parts = stamp.as_deref().and_then(|stamp| {
+        let year = stamp.get(..4)?;
+        let month: usize = stamp.get(5..7)?.parse().ok()?;
+        let day: u32 = stamp.get(8..10)?.parse().ok()?;
+        Some((year.to_string(), MONTHS.get(month.checked_sub(1)?)?, day))
+    });
+    match parts {
+        Some((year, month, day)) if with_year => format!("{month} {day}, {year}"),
+        Some((_, month, day)) => format!("{month} {day}"),
+        None => "-".into(),
+    }
+}
+
+/// Seconds as `H:MM`, Hubstaff's form for today's totals.
+fn hours(seconds: i64) -> String {
+    format!("{}:{:02}", seconds / 3600, seconds / 60 % 60)
 }
 
 /// Tracked seconds as `HH:MM:SS`.
@@ -389,7 +1411,8 @@ fn native_options() -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("hivetime")
             .with_icon(theme::icon())
-            .with_inner_size([340.0, 300.0]),
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([1000.0, 600.0]),
         vsync: false,
         ..Default::default()
     }
@@ -406,7 +1429,33 @@ fn main() -> eframe::Result {
         native_options(),
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(App::new(config::path(), store::path())?))
+            let mut app = App::new(config::path(), store::path())?;
+            let (ctx, timer_on) = (cc.egui_ctx.clone(), app.timer_on.clone());
+            let mut idle_since = None;
+            let events = activity::watch(move |event| {
+                ctx.request_repaint();
+                // A hidden window gets no frames, so the idle thread tells the user itself.
+                match event {
+                    IdleEvent::Idle(at) => idle_since = Some(at),
+                    IdleEvent::Resumed(at) => {
+                        let away = idle_since.take().map_or(0, |since| at - since);
+                        if away >= IDLE_LIMIT && timer_on.load(Ordering::Relaxed) {
+                            let text = format!(
+                                "You were idle {} min. Open hivetime to keep or drop it.",
+                                away / 60
+                            );
+                            let _ = std::process::Command::new("notify-send")
+                                .args(["hivetime", &text])
+                                .spawn();
+                        }
+                    }
+                }
+            });
+            if let Some(events) = events {
+                app.idle_events = Some(events);
+                app.enable_activity(now());
+            }
+            Ok(Box::new(app))
         }),
     )
 }
@@ -474,6 +1523,7 @@ mod tests {
                 id: 11,
                 name: "Design".into(),
                 archived: false,
+                ..Default::default()
             }],
         }]
     }
@@ -944,17 +1994,17 @@ mod tests {
     }
 
     #[test]
-    fn the_window_uses_the_humblebee_theme() {
+    fn the_window_uses_the_design_palette() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let visuals = ctx.style().visuals.clone();
         assert!(visuals.dark_mode);
         assert_eq!(
             visuals.panel_fill,
-            egui::Color32::from_rgb(0x11, 0x11, 0x11)
+            egui::Color32::from_rgb(0x0a, 0x0a, 0x0a)
         );
-        assert_eq!(visuals.selection.bg_fill, theme::PRIMARY);
-        assert_eq!(theme::PRIMARY, egui::Color32::from_rgb(0xff, 0xb9, 0x02));
+        // Honey only marks the running timer and Start, as in the design.
+        assert_eq!(theme::PRIMARY, egui::Color32::from_rgb(0xf5, 0xb0, 0x14));
     }
 
     #[test]
@@ -981,5 +2031,299 @@ mod tests {
         // With vsync on, eglSwapBuffers waited for a frame callback Hyprland did not send,
         // so the window stopped answering pings and got the "not responding" dialog.
         assert!(!native_options().vsync);
+    }
+
+    /// An app with an idle source whose timer was started on task 11 at second 1000.
+    fn watched(name: &str) -> App {
+        let mut app = app(name, Some("tok-123"));
+        app.enable_activity(1000);
+        app.task = Some(11);
+        app.start_timer(1000);
+        app
+    }
+
+    #[test]
+    fn a_short_break_asks_nothing() {
+        let mut app = watched("short-idle");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_100 + 299));
+        assert_eq!(app.idle_prompt, None);
+    }
+
+    #[test]
+    fn five_minutes_without_input_asks_what_to_do_with_them() {
+        let mut app = watched("long-idle");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        assert_eq!(app.idle_prompt, Some((1_100, 1_400)));
+    }
+
+    #[test]
+    fn idle_with_no_timer_running_asks_nothing() {
+        let mut app = app("idle-no-timer", Some("tok-123"));
+        app.enable_activity(1000);
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(2_000));
+        assert_eq!(app.idle_prompt, None);
+    }
+
+    #[test]
+    fn keep_leaves_the_entry_running() {
+        let mut app = watched("idle-keep");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::Keep, 1_420);
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(stored(&app).entries().unwrap().len(), 1);
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(1000));
+    }
+
+    #[test]
+    fn drop_and_continue_cuts_the_idle_time_out() {
+        let mut app = watched("idle-continue");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::DropAndContinue, 1_420);
+        let entries = stored(&app).entries().unwrap();
+        assert_eq!(entries[0].stopped_at, Some(1_100));
+        assert_eq!(
+            (
+                entries[1].task_id,
+                entries[1].started_at,
+                entries[1].stopped_at
+            ),
+            (11, 1_400, None)
+        );
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(1_400));
+    }
+
+    #[test]
+    fn drop_and_stop_ends_the_entry_where_idle_began() {
+        let mut app = watched("idle-stop");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::DropAndStop, 1_420);
+        let entries = stored(&app).entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].stopped_at, Some(1_100));
+        assert_eq!(app.running, None);
+    }
+
+    /// Active seconds per block of the oldest waiting entry.
+    fn activity_of_first(app: &App) -> Option<Vec<i64>> {
+        let entry = stored(app).unsynced().unwrap().remove(0);
+        entry.activity.map(|blocks| {
+            blocks
+                .into_iter()
+                .map(|block| block.active_seconds)
+                .collect()
+        })
+    }
+
+    #[test]
+    fn stopping_saves_the_active_seconds() {
+        let mut app = watched("activity-stop");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_150));
+        app.stop_timer(1_180);
+        // 1000 to 1100 and 1150 to 1180, all inside the 600 to 1200 block.
+        assert_eq!(activity_of_first(&app), Some(vec![130]));
+    }
+
+    #[test]
+    fn input_while_the_question_is_open_goes_to_the_entry_that_goes_on() {
+        let mut app = watched("activity-continue");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::DropAndContinue, 1_420);
+        app.stop_timer(1_500);
+        // First entry: 1000 to 1100 active. Second: 1400 to 1500 active.
+        assert_eq!(activity_of_first(&app), Some(vec![100]));
+        let second = stored(&app).unsynced().unwrap().remove(1);
+        let seconds: Vec<_> = second
+            .activity
+            .unwrap()
+            .into_iter()
+            .map(|b| b.active_seconds)
+            .collect();
+        assert_eq!(seconds, [100]);
+    }
+
+    #[test]
+    fn without_an_idle_source_no_activity_is_claimed() {
+        let mut app = tracking("activity-none");
+        app.stop_timer(1_180);
+        assert_eq!(activity_of_first(&app), None);
+    }
+
+    fn task_named(id: i64, name: &str) -> Task {
+        Task {
+            id,
+            name: name.into(),
+            archived: false,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_created_task_joins_its_project_and_gets_picked() {
+        let mut app = pulled(app("task-created", Some("tok-123")));
+        app.project = Some(1);
+        app.handle(
+            &egui::Context::default(),
+            Reply::TaskCreated(1, Ok(task_named(13, "Hero"))),
+        );
+        let names: Vec<_> = app.projects[0]
+            .tasks
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, ["Design", "Hero"]);
+        assert_eq!(app.task, Some(13));
+        assert_eq!(stored(&app).projects().unwrap()[0].tasks.len(), 2);
+    }
+
+    #[test]
+    fn a_completed_task_leaves_the_list() {
+        let mut app = pulled(app("task-completed", Some("tok-123")));
+        app.task = Some(11);
+        app.handle(&egui::Context::default(), Reply::TaskCompleted(11, Ok(())));
+        assert!(app.projects[0].tasks[0].archived);
+        assert_eq!(app.task, None);
+    }
+
+    #[test]
+    fn a_task_cannot_be_created_offline() {
+        let mut app = pulled(app("task-offline", Some("tok-123")));
+        app.handle(
+            &egui::Context::default(),
+            Reply::TaskCreated(1, Err(unreachable())),
+        );
+        assert_eq!(app.projects[0].tasks.len(), 1);
+        assert_eq!(app.message, "Could not reach the server");
+    }
+
+    #[test]
+    fn search_filters_projects_by_name_ignoring_case() {
+        let mut app = app("search", Some("tok-123"));
+        app.projects = vec![
+            Project {
+                id: 1,
+                name: "INT: Bride".into(),
+                archived: false,
+                tasks: vec![],
+            },
+            Project {
+                id: 2,
+                name: "EXT: Wakil AI".into(),
+                archived: false,
+                tasks: vec![],
+            },
+            Project {
+                id: 3,
+                name: "Old bride".into(),
+                archived: true,
+                tasks: vec![],
+            },
+        ];
+        app.search = "bride".into();
+        let shown: Vec<_> = app.shown_projects().iter().map(|p| p.id).collect();
+        assert_eq!(shown, [1]);
+    }
+
+    #[test]
+    fn a_sync_records_when_it_happened() {
+        let app = pulled(app("last-synced", Some("tok-123")));
+        assert!(app.last_synced.is_some());
+    }
+
+    #[test]
+    fn the_login_screen_draws_twice_without_hanging() {
+        let mut app = app("login-draw", None);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        // Twice: the first frame loads the logo, the second takes it from memory.
+        for _ in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.login_form(ctx, ui));
+            });
+        }
+    }
+
+    #[test]
+    fn timer_buttons_are_exact_squares() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut sizes = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for size in [26.0, 44.0] {
+                    let fill = theme::PRIMARY;
+                    let button =
+                        icon_button(ui, size, Icon::Play, fill, fill, theme::BG, true, "Start");
+                    sizes.push(button.rect.size());
+                }
+            });
+        });
+        assert_eq!(sizes, [egui::vec2(26.0, 26.0), egui::vec2(44.0, 44.0)]);
+    }
+
+    #[test]
+    fn the_window_opens_wide_enough_for_three_columns() {
+        assert_eq!(
+            native_options().viewport.inner_size,
+            Some(egui::vec2(1280.0, 800.0))
+        );
+    }
+
+    #[test]
+    fn a_row_play_button_switches_the_running_task() {
+        let mut app = pulled(app("row-play", Some("tok-123")));
+        app.project = Some(1);
+        app.projects[0].tasks.push(task_named(12, "Build"));
+        app.start_task(11, 1_000);
+        app.start_task(12, 1_600);
+        assert_eq!(
+            app.running.as_ref().map(|running| running.task_id),
+            Some(12)
+        );
+        assert_eq!(app.task, Some(12));
+        // The first entry ended when the second began; only finished entries wait for upload.
+        let entries = stored(&app).unsynced().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.task_id)
+                .collect::<Vec<_>>(),
+            [11]
+        );
+    }
+
+    #[test]
+    fn a_task_can_be_picked_while_another_one_runs() {
+        let mut app = pulled(app("pick-while-running", Some("tok-123")));
+        app.project = Some(1);
+        app.projects[0].tasks.push(task_named(12, "Build"));
+        app.start_task(11, 1_000);
+        app.pick_task(12);
+        assert_eq!(app.task, Some(12));
+        assert_eq!(
+            app.running.as_ref().map(|running| running.task_id),
+            Some(11)
+        );
+    }
+
+    #[test]
+    fn the_completed_tab_lists_only_completed_tasks() {
+        let mut app = pulled(app("completed-tab", Some("tok-123")));
+        app.project = Some(1);
+        let mut done = task_named(12, "Shipped");
+        done.archived = true;
+        app.projects[0].tasks.push(done);
+        let open: Vec<_> = app.shown_tasks().iter().map(|task| task.id).collect();
+        app.show_completed = true;
+        let completed: Vec<_> = app.shown_tasks().iter().map(|task| task.id).collect();
+        assert_eq!(open, [11]);
+        assert_eq!(completed, [12]);
     }
 }

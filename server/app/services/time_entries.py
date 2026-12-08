@@ -9,7 +9,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app.models import ChangeAction, Role, Task, TimeEntry, TimeEntryChange, User
+from app.models import BLOCK, ActivityBlock, ChangeAction, Role, Task, TimeEntry, TimeEntryChange, User
 from app.services.projects import find_task
 
 
@@ -19,6 +19,37 @@ class TimeEntryNotFound(Exception):
 
 class StopNotAfterStart(Exception):
     """The time entry would stop at or before its start."""
+
+
+class BadActivity(Exception):
+    """An activity block is off the 10-minute grid, outside its entry, or given twice."""
+
+
+def _activity_blocks(
+    activity: list[tuple[datetime, int]], started_at: datetime, stopped_at: datetime
+) -> list[ActivityBlock]:
+    """Check the uploaded activity blocks of an entry and turn them into rows.
+
+    Args:
+        activity: Block start and active seconds, as the desktop app measured them.
+        started_at: When the entry starts.
+        stopped_at: When the entry stops.
+
+    Returns:
+        The rows to store with the entry.
+
+    Raises:
+        BadActivity: If a block does not start on :00, :10, ..., does not overlap the entry, or repeats.
+    """
+    starts = [block_start.astimezone(UTC) for block_start, _ in activity]
+    if len(set(starts)) != len(starts):
+        raise BadActivity("Each activity block may be sent once")
+    for block_start in starts:
+        if block_start.minute % 10 or block_start.second or block_start.microsecond:
+            raise BadActivity("An activity block must start on a 10-minute mark")
+        if not (block_start < stopped_at and block_start + BLOCK > started_at):
+            raise BadActivity("An activity block must overlap its time entry")
+    return [ActivityBlock(block_start=start, active_seconds=seconds) for start, (_, seconds) in zip(starts, activity)]
 
 
 def _visible(user: User) -> Select[tuple[TimeEntry]]:
@@ -72,7 +103,13 @@ def _check_times(started_at: datetime, stopped_at: datetime) -> None:
 
 
 def upload_entry(
-    session: Session, user: User, client_id: uuid.UUID, task_id: int, started_at: datetime, stopped_at: datetime
+    session: Session,
+    user: User,
+    client_id: uuid.UUID,
+    task_id: int,
+    started_at: datetime,
+    stopped_at: datetime,
+    activity: list[tuple[datetime, int]] | None = None,
 ) -> tuple[TimeEntry, bool]:
     """Store a time entry from sync, once per client id and user.
 
@@ -83,6 +120,7 @@ def upload_entry(
         task_id: Id of the task the time was tracked on. An archived task is fine: it may have been archived while the app was offline.
         started_at: When the entry starts.
         stopped_at: When the entry stops.
+        activity: Block start and active seconds per 10-minute block, or None when the app could not measure input.
 
     Returns:
         The stored entry, and whether this upload created it. An upload of a known client id returns the stored entry unchanged.
@@ -90,11 +128,18 @@ def upload_entry(
     Raises:
         TaskNotFound: If the task id is unknown or belongs to another organization.
         StopNotAfterStart: If the stop is at or before the start.
+        BadActivity: If an activity block is off the grid, outside the entry, or repeated.
     """
     find_task(session, user.organization_id, task_id)
     _check_times(started_at, stopped_at)
     entry = TimeEntry(
-        client_id=client_id, user_id=user.id, task_id=task_id, started_at=started_at, stopped_at=stopped_at
+        client_id=client_id,
+        user_id=user.id,
+        task_id=task_id,
+        started_at=started_at,
+        stopped_at=stopped_at,
+        activity_known=activity is not None,
+        activity=_activity_blocks(activity or [], started_at, stopped_at),
     )
     session.add(entry)
     try:
@@ -121,7 +166,9 @@ def list_entries(
         The entries, newest first, with their user, task and project loaded.
     """
     entries = _visible(user).options(
-        selectinload(TimeEntry.user), selectinload(TimeEntry.task).selectinload(Task.project)
+        selectinload(TimeEntry.user),
+        selectinload(TimeEntry.task).selectinload(Task.project),
+        selectinload(TimeEntry.activity),
     )
     if start:
         entries = entries.where(TimeEntry.stopped_at > start)

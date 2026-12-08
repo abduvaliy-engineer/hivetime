@@ -8,7 +8,7 @@ from typing import Any
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.orm import Session
 
 from app.db import get_session
@@ -20,13 +20,21 @@ from app.services.projects import TaskNotFound
 router = APIRouter(prefix="/api/time-entries", tags=["time entries"])
 
 
+class Block(BaseModel):
+    """Seconds with keyboard or mouse input in one 10-minute block (starting at :00, :10, ...)."""
+
+    block_start: AwareDatetime
+    active_seconds: int = Field(ge=0, le=600)
+
+
 class Upload(BaseModel):
-    """A time entry recorded by the desktop app."""
+    """A time entry recorded by the desktop app. `activity` is null when the app could not measure input."""
 
     client_id: uuid.UUID
     task_id: int
     started_at: AwareDatetime
     stopped_at: AwareDatetime
+    activity: list[Block] | None = None
 
 
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -51,6 +59,7 @@ class TimeEntryOut(BaseModel):
     task_id: int
     started_at: datetime
     stopped_at: datetime
+    activity_percent: int | None
 
 
 class ChangeOut(BaseModel):
@@ -137,13 +146,16 @@ def upload_entry(
         HTTPException: 404 if the user's organization has no such task, 422 if the stop is not after the start.
     """
     try:
+        activity = None if body.activity is None else [(b.block_start, b.active_seconds) for b in body.activity]
         entry, created = time_entries.upload_entry(
-            session, user, body.client_id, body.task_id, body.started_at, body.stopped_at
+            session, user, body.client_id, body.task_id, body.started_at, body.stopped_at, activity
         )
     except TaskNotFound:
         raise HTTPException(404, "Task not found") from None
     except time_entries.StopNotAfterStart:
         raise HTTPException(422, BAD_TIMES) from None
+    except time_entries.BadActivity as e:
+        raise HTTPException(422, str(e)) from None
     if not created:
         response.status_code = 200
     return entry
