@@ -5,7 +5,7 @@ import secrets
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -125,6 +125,17 @@ def login(session: Session, email: str, password: str) -> str:
     session.add(Token(token_hash=_hash_token(token), user=user))
     session.commit()
     return token
+
+
+def logout(session: Session, token: str) -> None:
+    """Revoke one login token. Other logins of the same user stay valid.
+
+    Args:
+        session: Database session.
+        token: The token as the client sent it.
+    """
+    session.execute(delete(Token).where(Token.token_hash == _hash_token(token)))
+    session.commit()
 
 
 def user_for_token(session: Session, token: str) -> User | None:

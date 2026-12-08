@@ -104,17 +104,26 @@ def upload_entry(
     return entry, True
 
 
-def list_entries(session: Session, user: User) -> Sequence[TimeEntry]:
+def list_entries(
+    session: Session, user: User, start: datetime | None = None, stop: datetime | None = None
+) -> Sequence[TimeEntry]:
     """List the time entries a user may see.
 
     Args:
         session: Database session.
         user: The logged-in user.
+        start: If given, only entries that started at or after this moment.
+        stop: If given, only entries that started before this moment.
 
     Returns:
         The entries, newest first.
     """
-    return session.scalars(_visible(user).order_by(TimeEntry.started_at.desc(), TimeEntry.id.desc())).all()
+    entries = _visible(user)
+    if start:
+        entries = entries.where(TimeEntry.started_at >= start)
+    if stop:
+        entries = entries.where(TimeEntry.started_at < stop)
+    return session.scalars(entries.order_by(TimeEntry.started_at.desc(), TimeEntry.id.desc())).all()
 
 
 def edit_entry(session: Session, user: User, entry_id: int, changes: dict[str, Any]) -> TimeEntry:

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hivetime</title>
+{# htmx drops 4xx and 5xx answers by default, which would hide the error message below. #}
+<meta name="htmx-config" content='{"responseHandling": [{"code": ".*", "swap": true}]}'>
+<script src="/static/htmx.min.js"></script>
+{# The server cannot know where the viewer is, and their day starts at their midnight. #}
+<script>document.cookie = "tz=" + Intl.DateTimeFormat().resolvedOptions().timeZone + "; path=/; max-age=31536000; samesite=lax"</script>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 70rem; margin: 0 auto; padding: 0 1rem 3rem; color: #222; }
+  header { display: flex; gap: 1.5rem; align-items: center; padding: 1rem 0; border-bottom: 1px solid #ddd; }
+  header form { margin-left: auto; }
+  nav a { margin-right: 1rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0 2rem; }
+  caption { text-align: left; font-weight: 600; padding: .4rem 0; }
+  th, td { border-bottom: 1px solid #ddd; padding: .4rem .6rem; text-align: left; }
+  td.hours, th.hours { text-align: right; font-variant-numeric: tabular-nums; }
+  input, button { font: inherit; padding: .25rem .5rem; }
+  label { display: block; margin: .6rem 0; }
+  li, section > form { margin: .4rem 0; }
+  .archived input { color: #888; text-decoration: line-through; }
+  [role=alert] { background: #fde8e8; border: 1px solid #e0a0a0; padding: .6rem 1rem; }
+</style>
+</head>
+{# hx-boost turns every link and form below into an htmx request that swaps the page without a full reload. #}
+<body hx-boost="true">
+<header>
+  <strong>hivetime</strong>
+  {% if user %}
+  <nav>
+    <a href="/">Hours</a>
+    {% if user.role == "owner" %}<a href="/projects">Projects</a>{% endif %}
+  </nav>
+  <form method="post" action="/logout">{{ user.email }} <button>Log out</button></form>
+  {% endif %}
+</header>
+<main>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

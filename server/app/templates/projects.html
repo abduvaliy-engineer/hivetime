@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% macro name_input(value="", placeholder="") %}
+<input name="name" value="{{ value }}" placeholder="{{ placeholder }}" aria-label="{{ placeholder or 'Name' }}" required maxlength="100" pattern=".*\S.*">
+{% endmacro %}
+{# One form for a project or a task: Rename sends the name, the other button also sends the new archived state. #}
+{% macro edit(action, row) %}
+<form method="post" action="{{ action }}" {% if row.archived %}class="archived"{% endif %}>
+  {{ name_input(row.name) }}
+  <button>Rename</button>
+  <button name="archived" value="{{ 'false' if row.archived else 'true' }}">{{ "Restore" if row.archived else "Archive" }}</button>
+</form>
+{% endmacro %}
+{% block content %}
+<h1>Projects</h1>
+{% for project in projects %}
+<section>
+  {{ edit("/projects/%d"|format(project.id), project) }}
+  <ul>
+    {% for task in project.tasks %}
+    <li>{{ edit("/tasks/%d"|format(task.id), task) }}</li>
+    {% endfor %}
+    <li><form method="post" action="/projects/{{ project.id }}/tasks">{{ name_input(placeholder="New task") }} <button>Add task</button></form></li>
+  </ul>
+</section>
+{% endfor %}
+<form method="post" action="/projects">{{ name_input(placeholder="New project") }} <button>Add project</button></form>
+{% endblock %}
