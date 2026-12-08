@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>hivetime</title>
+<link rel="icon" href="/static/logo-64.png" type="image/png">
 {# htmx drops 4xx and 5xx answers by default, which would hide the error message below. #}
 <meta name="htmx-config" content='{"responseHandling": [{"code": ".*", "swap": true}]}'>
 <script src="/static/htmx.min.js"></script>
@@ -27,7 +28,9 @@
   body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); }
   header { position: sticky; top: 0; z-index: 1; display: flex; gap: 2rem; align-items: center; padding: .75rem max(1rem, calc((100% - 72rem) / 2)); background: var(--bg-deep); border-bottom: 1px solid var(--border); }
   .brand { font-weight: 800; letter-spacing: -.01em; }
-  .brand span { color: var(--primary); }
+  .brand { display: flex; align-items: center; gap: .5rem; }
+  .brand img { border-radius: var(--radius-md); }
+  .brand b { color: var(--primary); }
   nav { display: flex; gap: .25rem; }
   nav a { color: var(--muted); text-decoration: none; padding: .35rem .75rem; border-radius: var(--radius-md); }
   nav a:hover { color: var(--fg); background: var(--card-hover); }
@@ -67,7 +70,7 @@
 {# hx-boost turns every link and form below into an htmx request that swaps the page without a full reload. #}
 <body hx-boost="true">
 <header>
-  <strong class="brand">hive<span>time</span></strong>
+  <strong class="brand"><img src="/static/logo-64.png" alt="" width="28" height="28"><span>hive<b>time</b></span></strong>
   {% if user %}
   <nav>
     <a href="/">Hours</a>

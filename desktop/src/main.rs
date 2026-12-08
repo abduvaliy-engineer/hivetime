@@ -386,6 +386,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("hivetime")
+            .with_icon(theme::icon())
             .with_inner_size([340.0, 300.0]),
         ..Default::default()
     };

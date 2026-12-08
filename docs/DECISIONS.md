@@ -29,6 +29,10 @@
 - Q27: No. Q31: PRs 1-5 merged as they were; review fixes plus Q24/Q28/Q30 go in one follow-up PR.
 - Q28: Member edits/deletes own time with a required reason; Owner sees the change history; no approval step for now.
 - Q30: Removing a person kills their login and token but keeps their past hours, shown as "<name> (removed)".
+- Q32: PRs #6 and #7 merged as they were; fixes in follow-up PRs.
+- Q33: Review fixes written by Opus (not Fable) to save the user's Fable usage: #9 server, #10 desktop.
+- Q34: Merged #9, #8, #10 in that order.
+- Q35/Q36: Logo made with the ElevenLabs image API (gpt-image-2); option 1, a honeycomb cell with a clock face, in honey yellow on #111. Window icon and dashboard favicon/header.
 - Design: HumbleBee AI website colors and fonts, see docs/DESIGN.md.
 
 ## Spike results
