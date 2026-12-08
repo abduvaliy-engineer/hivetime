@@ -1,6 +1,6 @@
 # hivetime desktop
 
-egui (eframe 0.33, glow) app. It logs in to the server, lets you pick a project and task, and tracks time on the task with Start and Stop.
+egui (eframe 0.33, glow) app. It logs in to the server, lets you pick a project and task, tracks time on the task with Start and Stop, and uploads the time entries to the server.
 
 ```sh
 cargo run --release   # run the app
@@ -15,6 +15,15 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ## Timer
 
 - The projects and tasks come from `GET /api/projects` each time the server accepts the token, and are cached, so they can be picked with no network. Archived ones are not offered.
-- Start saves a time entry to the local SQLite database `~/.local/share/hivetime/hivetime.db` with a new UUID as its `client_id`. Stop, Log out and closing the window end it. Nothing is sent to the server yet.
+- Start saves a time entry to the local SQLite database `~/.local/share/hivetime/hivetime.db` with a new UUID as its `client_id`. Stop, Log out and closing the window end it.
 - Times are Unix seconds. A stop is always at least one second after the start, because the server refuses an entry that does not stop after it starts.
 - If the app dies without closing (crash, power loss), the time entry is still running at the next start and includes the time the app was down.
+
+## Sync
+
+- A sync round checks the token, pulls the projects and tasks, then uploads every stopped time entry the server does not have yet with `POST /api/time-entries`, oldest first, one per request.
+- A round runs when the app starts, after a login, right after Stop, and otherwise once the last round is 60 seconds old. Nothing has to be pressed after the network comes back.
+- The server keeps one time entry per `client_id`, so an upload whose answer was lost is sent again and still shows once. An entry is marked `synced` in the local database only after the server answered 201 or 200, and is never deleted from it.
+- An entry the server refuses (404 or 422) stays on the computer, shows a message and is offered again at every round; the other entries still go up.
+- A round starts when the window repaints. A window the compositor does not draw (another workspace) waits until it is shown again.
+- Entries carry no user: what one user tracked and did not upload before logging out is uploaded as the next user who logs in on the same computer.

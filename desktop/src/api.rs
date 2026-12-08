@@ -91,8 +91,16 @@ pub fn projects(server_url: &str, token: &str) -> Result<Vec<Project>, ApiError>
 ///
 /// `false` means the server will never take this entry (its task is not in the user's organization).
 pub fn upload_entry(server_url: &str, token: &str, entry: &TimeEntry) -> Result<bool, ApiError> {
-    let _ = (server_url, token, entry);
-    unimplemented!()
+    let request = agent().post(url(server_url, "/api/time-entries"));
+    let sent = request
+        .header("Authorization", format!("Bearer {token}"))
+        .send_json(entry);
+    if let Ok(response) = &sent
+        && matches!(response.status().as_u16(), 404 | 422)
+    {
+        return Ok(false);
+    }
+    read::<serde::de::IgnoredAny>(server_url, sent).map(|_| true)
 }
 
 fn get<T: DeserializeOwned>(server_url: &str, path: &str, token: &str) -> Result<T, ApiError> {
@@ -124,7 +132,8 @@ fn read<T: DeserializeOwned>(
     let mut response =
         sent.map_err(|e| ApiError::Other(format!("Could not reach {server_url}: {e}")))?;
     match response.status().as_u16() {
-        200 => response
+        // 201 is a time entry the server did not have yet.
+        200 | 201 => response
             .body_mut()
             .read_json()
             .map_err(|e| ApiError::Other(format!("Unexpected answer: {e}"))),

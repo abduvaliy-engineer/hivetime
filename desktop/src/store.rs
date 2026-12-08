@@ -59,6 +59,15 @@ impl Store {
                  stopped_at INTEGER
              );",
         )?;
+        // A database made before sync has no record of what the server has.
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 0 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE time_entries ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 1;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self { conn })
     }
 
@@ -126,13 +135,34 @@ impl Store {
 
     /// The stopped time entries the server does not have yet, oldest first.
     pub fn unsynced(&self) -> rusqlite::Result<Vec<TimeEntry>> {
-        unimplemented!()
+        // shortcut: an entry carries no user and is uploaded as whoever is logged in, add a user column once two people share one computer.
+        self.conn
+            .prepare(
+                "SELECT client_id, task_id,
+                        strftime('%Y-%m-%dT%H:%M:%SZ', started_at, 'unixepoch'),
+                        strftime('%Y-%m-%dT%H:%M:%SZ', stopped_at, 'unixepoch')
+                 FROM time_entries
+                 WHERE stopped_at IS NOT NULL AND synced = 0
+                 ORDER BY started_at",
+            )?
+            .query_map([], |row| {
+                Ok(TimeEntry {
+                    client_id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    started_at: row.get(2)?,
+                    stopped_at: row.get(3)?,
+                })
+            })?
+            .collect()
     }
 
     /// Records that the server has the time entry, so it is not uploaded again.
     pub fn mark_synced(&self, client_id: &str) -> rusqlite::Result<()> {
-        let _ = client_id;
-        unimplemented!()
+        self.conn.execute(
+            "UPDATE time_entries SET synced = 1 WHERE client_id = ?1",
+            [client_id],
+        )?;
+        Ok(())
     }
 
     /// Every time entry, oldest first.
