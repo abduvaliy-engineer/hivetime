@@ -102,12 +102,17 @@
 - Q105: Card titles sit above the cards, each with a small icon.
 - Q106: Overturned by Q113. Last 7 days is rows (Today, Yesterday, 2 days ago to 6 days ago), each with a small honey bar, hours and activity %.
 - Q107: The card row is Recently tracked and Team now (no heatmap, Q51; Changes removed by Q112, Last 7 days by Q113); a Member sees only Recently tracked.
-- Q108: This week: a honey bar chart of hours Mon to Sun (a bar opens the Time page for that day); tiles Tracked, Activity %, People tracked (Member: own Tracked and Activity %); a "Group by [People] and [Projects]" table with Name, Duration, Activity and rows that open to the second level, choices People, Projects, Tasks; Owner and Project manager start on People, Member on Projects. No billable time or amount.
+- Q108: Tiles part overturned by Q118. This week: a honey bar chart of hours Mon to Sun (a bar opens the Time page for that day); tiles Tracked, Activity %, People tracked (Member: own Tracked and Activity %); a "Group by [People] and [Projects]" table with Name, Duration, Activity and rows that open to the second level, choices People, Projects, Tasks; Owner and Project manager start on People, Member on Projects. No billable time or amount.
 - Q109: No donut chart; projects have no colors.
 - Q110: The group-by table ends with a Total row (summed Duration, average Activity %).
 - Q111: Recently tracked comes from the existing entry list (`limit=50`, newest first, first 5 distinct tasks) plus totals grouped by task; no recent-tasks endpoint.
 - Q112: No Changes card on the Dashboard; changes with reasons live on the Time page only.
 - Q113: No Last 7 days card; the This week chart carries hours per day.
+- Q114: The Dashboard design starts clean from Hubstaff's header; the previous design stays beside it, labeled Previous, until the two are combined, then it is deleted.
+- Q115: Header: title "Dashboard", the Monday week under it ("Mon, Dec 7 – Sun, Dec 13, 2026"), then three tiles: Weekly activity, Worked this week (h:mm:ss), Projects worked. Each shows the change from last week (honey ▲ when up, muted ▼ when down, "– no time last week" when last week is empty) and a honey line of the week's days up to today. Data: totals `group=day&sub_group=project` for this week and for last week.
+- Q116: ME / ALL tabs for an Owner or Project manager (ALL by default): ME is their own time, ALL everyone they can see. A Member gets no tabs. Totals get a `member_id` filter.
+- Q117: No "Manage widgets" and no ⋮ menus on the tiles.
+- Q118: These three tiles replace the This week tiles (Tracked, Activity, People tracked); People tracked is gone.
 - Backend PR order: 1 Postgres + test switch + 4 workers; 2 copy command; 3 list limits + indexes; 3b entry timezone; 4 totals; 5 load test; 6 running entries + last seen; 7a project members + Everyone; 7b Project manager rights; 8 desktop sends at Start.
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.

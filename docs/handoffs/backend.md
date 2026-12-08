@@ -41,7 +41,8 @@ PR #14 (idle and activity) must be merged into `dev`. PRs 7a, 7b and 8 also wait
 - `GET /api/time-entries/totals?from&to&group=day|member|project|task`: hours and activity % per group, visibility as for the list (Owner: organization, Member: own). Reuse `_seconds_per_day` from `services/dashboard.py` for the midnight split. Each entry splits at midnight in its own `timezone`; there is no `tz` option (Q103).
 - Test: Minjun (`Asia/Seoul`) 22:00 to 02:00 Seoul time gives 2 h on each of his two days.
 - `sub_group` (same values as `group`) gives a second level, for example `group=member&sub_group=day` for the Dashboard's This week table (Q100).
-- To settle in this PR's grill: extra filters (member, project), response field names.
+- `member_id` filter (Q116): only that person's entries, still inside the caller's visibility (a Member passing someone else's id gets 403). The Dashboard's ME tab passes the caller's own id.
+- To settle in this PR's grill: a project filter, response field names.
 
 ### 5. Load test (Q64)
 - `server/scripts/load.py` using `httpx` (already a dev dependency): 1,000 fake apps, each calls `/api/auth/me` and `/api/projects` every 60 s and uploads an entry now and then, for 5 minutes. Prints p50, p95, error count. Pass: p95 under 200 ms, no errors. Record the first numbers in the PR.
