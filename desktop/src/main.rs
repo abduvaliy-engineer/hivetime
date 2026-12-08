@@ -428,27 +428,73 @@ impl App {
         }
     }
 
+    /// The login card: logo, email, password and one Log in button; the server URL stays in the config file.
     fn login_form(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let busy = self.pending.is_some();
+        // Loaded outside memory_mut: load_texture takes the same context lock and would deadlock.
+        let id = egui::Id::new("logo");
+        let logo = ctx
+            .data(|data| data.get_temp::<egui::TextureHandle>(id))
+            .unwrap_or_else(|| {
+                let icon = theme::icon();
+                let size = [icon.width as usize, icon.height as usize];
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+                let texture = ctx.load_texture("logo", image, egui::TextureOptions::LINEAR);
+                ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+                texture
+            });
+        ui.add(egui::Image::new(&logo).fit_to_exact_size(egui::vec2(56.0, 56.0)));
+        ui.add_space(20.0);
+        ui.label(
+            egui::RichText::new("Log in to hivetime")
+                .size(22.0)
+                .strong(),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("Track time on your project tasks")
+                .size(13.0)
+                .color(theme::MUTED),
+        );
+        ui.add_space(28.0);
         ui.add_enabled_ui(!busy, |ui| {
-            let label = ui.label("Server URL");
-            ui.text_edit_singleline(&mut self.config.server_url)
-                .labelled_by(label.id);
-            let label = ui.label("Email");
-            ui.text_edit_singleline(&mut self.email)
-                .labelled_by(label.id);
-            let label = ui.label("Password");
-            let password = ui
-                .add(egui::TextEdit::singleline(&mut self.password).password(true))
-                .labelled_by(label.id);
-            let enter =
-                password.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if ui.button("Log in").clicked() || enter {
-                self.log_in(ctx);
-            }
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let field =
+                    |ui: &mut egui::Ui, name: &str, text: &mut String, hint: &str, secret: bool| {
+                        let label =
+                            ui.label(egui::RichText::new(name).size(13.0).color(theme::DIM));
+                        let response = ui
+                            .add(
+                                egui::TextEdit::singleline(text)
+                                    .password(secret)
+                                    .hint_text(egui::RichText::new(hint).color(theme::MUTED))
+                                    .margin(egui::Margin::symmetric(12, 11))
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                        theme::focus_ring(ui, &response);
+                        response
+                    };
+                field(ui, "Email", &mut self.email, "you@example.com", false);
+                ui.add_space(8.0);
+                let password = field(ui, "Password", &mut self.password, "Your password", true);
+                ui.add_space(16.0);
+                let enter =
+                    password.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let label = if busy { "Logging in..." } else { "Log in" };
+                let button =
+                    filled_button(label, 44.0).min_size(egui::vec2(ui.available_width(), 44.0));
+                // A button's text follows the layout's alignment; centred here.
+                let clicked = ui.vertical_centered(|ui| ui.add(button).clicked()).inner;
+                if clicked || enter {
+                    self.log_in(ctx);
+                }
+            });
         });
-        if busy {
-            ui.spinner();
+        if !self.message.is_empty() {
+            ui.add_space(14.0);
+            ui.colored_label(theme::WARN, &self.message);
         }
     }
 
@@ -551,7 +597,10 @@ impl App {
         ui.horizontal(|ui| {
             let (email, role) = match &self.user {
                 Some(user) => (user.email.clone(), format!("{:?}", user.role)),
-                None => (self.config.server_url.clone(), String::new()),
+                None => (
+                    self.config.account.clone().unwrap_or_default(),
+                    String::new(),
+                ),
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let out =
@@ -1169,15 +1218,16 @@ impl eframe::App for App {
             self.signed_in(ctx);
             return;
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.set_max_width(360.0);
-                ui.heading("hivetime");
-                ui.add_space(8.0);
-                self.login_form(ctx, ui);
-                ui.colored_label(ui.visuals().warn_fg_color, &self.message);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG))
+            .show(ctx, |ui| {
+                // The card is about 400 px tall; this centres it in the window.
+                ui.add_space(((ui.available_height() - 400.0) / 2.0).max(24.0));
+                ui.vertical_centered(|ui| {
+                    ui.set_max_width(340.0);
+                    self.login_form(ctx, ui);
+                });
             });
-        });
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -2180,6 +2230,19 @@ mod tests {
     fn a_sync_records_when_it_happened() {
         let app = pulled(app("last-synced", Some("tok-123")));
         assert!(app.last_synced.is_some());
+    }
+
+    #[test]
+    fn the_login_screen_draws_twice_without_hanging() {
+        let mut app = app("login-draw", None);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        // Twice: the first frame loads the logo, the second takes it from memory.
+        for _ in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.login_form(ctx, ui));
+            });
+        }
     }
 
     #[test]
