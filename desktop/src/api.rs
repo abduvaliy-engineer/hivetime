@@ -1,6 +1,13 @@
 //! Calls to the hivetime server API.
 
+use std::time::Duration;
+
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use ureq::http;
+
+// Long enough for a slow tailnet link, short enough that the login screen does not look hung.
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a user may do in their organization.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -31,16 +38,55 @@ pub enum ApiError {
     Other(String),
 }
 
+#[derive(Deserialize)]
+struct TokenOut {
+    token: String,
+}
+
 /// Exchanges an email and password for a token.
 pub fn login(server_url: &str, email: &str, password: &str) -> Result<String, ApiError> {
-    let _ = (server_url, email, password);
-    todo!()
+    let request = agent().post(url(server_url, "/api/auth/login"));
+    let sent = request.send_json(serde_json::json!({"email": email, "password": password}));
+    read::<TokenOut>(server_url, sent).map(|out| out.token)
 }
 
 /// Asks the server who owns the token.
 pub fn me(server_url: &str, token: &str) -> Result<User, ApiError> {
-    let _ = (server_url, token);
-    todo!()
+    let request = agent().get(url(server_url, "/api/auth/me"));
+    read(
+        server_url,
+        request
+            .header("Authorization", format!("Bearer {token}"))
+            .call(),
+    )
+}
+
+fn agent() -> ureq::Agent {
+    // Statuses are read by hand so a 401 is told apart from a dead server.
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .http_status_as_error(false);
+    config.build().into()
+}
+
+fn url(server_url: &str, path: &str) -> String {
+    format!("{}{path}", server_url.trim().trim_end_matches('/'))
+}
+
+fn read<T: DeserializeOwned>(
+    server_url: &str,
+    sent: Result<http::Response<ureq::Body>, ureq::Error>,
+) -> Result<T, ApiError> {
+    let mut response =
+        sent.map_err(|e| ApiError::Other(format!("Could not reach {server_url}: {e}")))?;
+    match response.status().as_u16() {
+        200 => response
+            .body_mut()
+            .read_json()
+            .map_err(|e| ApiError::Other(format!("Unexpected answer: {e}"))),
+        401 => Err(ApiError::Unauthorized),
+        status => Err(ApiError::Other(format!("Server answered {status}"))),
+    }
 }
 
 #[cfg(test)]
