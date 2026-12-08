@@ -117,7 +117,8 @@ def test_uploading_the_same_client_id_again_does_not_duplicate_the_screenshot(cl
         ({"taken_at": "2026-12-08T08:59:59Z"}, 422),
         ({"taken_at": "2026-12-08T10:30:01Z"}, 422),
         ({"taken_at": "2026-12-08T09:44:10"}, 422),
-        ({"entry_client_id": "5f1c9d1e-93a4-4c0b-8a57-2f6f0c1e7d22"}, 404),
+        # 422, not 404: an older server without this route answers 404, and the app must keep the screenshot then.
+        ({"entry_client_id": "5f1c9d1e-93a4-4c0b-8a57-2f6f0c1e7d22"}, 422),
     ],
 )
 def test_a_bad_screenshot_is_refused(client, member, task, screenshot_dir, fields, status):  # noqa: F811
@@ -133,7 +134,7 @@ def test_a_bad_screenshot_is_refused(client, member, task, screenshot_dir, field
 def test_a_screenshot_cannot_go_on_someone_elses_entry(client, owner, member, task):  # noqa: F811
     uploaded(client, owner, task)
 
-    assert upload_shot(client, member).status_code == 404
+    assert upload_shot(client, member).status_code == 422
 
 
 def test_a_screenshot_needs_a_login(client):

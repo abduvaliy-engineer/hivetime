@@ -721,7 +721,6 @@ mod tests {
     #[test]
     fn upload_screenshot_the_server_will_never_take_is_refused() {
         for status in [
-            "404 Not Found",
             "413 Content Too Large",
             "415 Unsupported Media Type",
             "422 Unprocessable Content",
@@ -733,6 +732,16 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    #[test]
+    fn upload_screenshot_to_a_server_without_screenshots_keeps_it() {
+        // A server older than this feature has no such route; the screenshot waits for its update.
+        let (url, _server) = fake_server("404 Not Found", r#"{"detail": "Not Found"}"#);
+        assert!(matches!(
+            upload_screenshot(&url, "tok-123", &shot("old-server")),
+            Err(ApiError::Other(_))
+        ));
     }
 
     #[test]
