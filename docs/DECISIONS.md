@@ -88,11 +88,11 @@
 - Q91: Entries that exist before this change get `Asia/Tashkent`.
 - Q92: Dashboard scope: the Owner sees the organization; a Project manager sees their own time plus the projects they manage; a Member sees only their own (no Team now card, This week rows are projects).
 - Q93: Layout reshaped by Q104 to Q108. Dashboard layout: sidebar (Dashboard, Time, Projects, Members), top bar with the Their time / My time switch and user menu, three cards (Last 7 days, Team now, Recently tracked), then This week, then Changes; one column below 768 px.
-- Q94: Overturned by Q106. Last 7 days card: total hours and average activity % for the 7 days ending today, one honey bar per day, hover shows the day's hours and activity %.
+- Q94: Overturned by Q106, then Q113. Last 7 days card: total hours and average activity % for the 7 days ending today, one honey bar per day, hover shows the day's hours and activity %.
 - Q95: Team now card: running entries of people seen in the last 5 minutes (name, zone, task, time since Start), "3 of 12 tracking", refreshes every 30 s.
 - Q96: Overturned by Q108. This week table: Monday start; rows are people (Owner, Project manager) in their own zone or projects (Member); Mon to Sun, Total, activity %; a cell opens the Time page for that person and day.
 - Q97: Recently tracked card: the 5 most recently tracked tasks in the viewer's scope with project and this week's hours; a click opens the Time page filtered to that task.
-- Q98: Changes card: the last 5 changes in scope (who, when, before and after, reason); "See all" opens the full list on the Time page.
+- Q98: Overturned by Q112. Changes card: the last 5 changes in scope (who, when, before and after, reason); "See all" opens the full list on the Time page.
 - Q99: Empty cards show one line, such as "No time tracked yet. People track with the hivetime desktop app."; no sample data.
 - Q100: Totals endpoint (PR 4) gets `sub_group`, so This week comes from one request.
 - Q101: No time switch or timezone picker on the dashboard. (Hubstaff's picker defaults to the viewer's zone, which showed a Seoul 08:00 start as 04:00 in Tashkent.)
@@ -100,12 +100,14 @@
 - Q103: The totals API has no `tz` option; days always split in each entry's own timezone.
 - Q104: Sidebar in solidtime's shape, our pages only: organization name on top; Dashboard, Time; a "Manage" heading over Projects, Members; the person and a settings icon at the bottom. No timer, no search.
 - Q105: Card titles sit above the cards, each with a small icon.
-- Q106: Last 7 days is rows (Today, Yesterday, 2 days ago to 6 days ago), each with a small honey bar, hours and activity %.
-- Q107: The card row is Recently tracked, Last 7 days, Team now, Changes (no heatmap, Q51); a Member's row has three.
+- Q106: Overturned by Q113. Last 7 days is rows (Today, Yesterday, 2 days ago to 6 days ago), each with a small honey bar, hours and activity %.
+- Q107: The card row is Recently tracked and Team now (no heatmap, Q51; Changes removed by Q112, Last 7 days by Q113); a Member sees only Recently tracked.
 - Q108: This week: a honey bar chart of hours Mon to Sun (a bar opens the Time page for that day); tiles Tracked, Activity %, People tracked (Member: own Tracked and Activity %); a "Group by [People] and [Projects]" table with Name, Duration, Activity and rows that open to the second level, choices People, Projects, Tasks; Owner and Project manager start on People, Member on Projects. No billable time or amount.
 - Q109: No donut chart; projects have no colors.
 - Q110: The group-by table ends with a Total row (summed Duration, average Activity %).
 - Q111: Recently tracked comes from the existing entry list (`limit=50`, newest first, first 5 distinct tasks) plus totals grouped by task; no recent-tasks endpoint.
+- Q112: No Changes card on the Dashboard; changes with reasons live on the Time page only.
+- Q113: No Last 7 days card; the This week chart carries hours per day.
 - Backend PR order: 1 Postgres + test switch + 4 workers; 2 copy command; 3 list limits + indexes; 3b entry timezone; 4 totals; 5 load test; 6 running entries + last seen; 7a project members + Everyone; 7b Project manager rights; 8 desktop sends at Start.
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.

@@ -1,6 +1,6 @@
 # Handoff: web Dashboard page
 
-For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q110), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
+For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q113), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
 
 ## Design
 Clickable demo: https://claude.ai/artifact/KdrjEZB6qR1BBBGbirDZ1S
@@ -18,14 +18,12 @@ Sidebar (Q104): the logo `desktop/assets/logo-256.png` (honeycomb cell with a cl
 
 Section titles sit above each card with a 16 px stroke icon (Q105).
 
-Row of cards, in this order (Q107); a Member has no Team now, so three:
+Row of cards, in this order (Q107, Q112, Q113): Recently tracked, Team now; a Member has no Team now, so one. No Changes card (changes with reasons live on the Time page) and no Last 7 days card (the This week chart carries hours per day).
 
 | Part | Content | Data |
 |---|---|---|
 | Recently tracked (Q97) | 5 latest tasks in scope: task, project under it, this week's hours; click opens Time filtered to the task | entries list, last 7 days, `limit=50`: first 5 distinct tasks; hours from totals `group=task` (Q111) |
-| Last 7 days (Q106) | rows Today, Yesterday, 2 days ago to 6 days ago; each a thin honey bar (width = share of the busiest day), hours, activity % | totals `group=day`, 7 days |
 | Team now (Q95) | "3 of 12 tracking" next to the title; running entries of people seen in the last 5 min: name, city, task, "since 15:46", elapsed; refetch every 30 s | backend PR 6 |
-| Changes (Q98) | last 5 changes in scope: who, city, date; Edited/Deleted with times before and after; reason in quotes; "See all" next to the title | `/api/time-entries/changes`, `limit=5` |
 
 This week (Q108 to Q110), a two-column block:
 - Left: a bar chart of hours Mon to Sun (honey bars, today's in `#cd8900`, empty days a thin `#ffffff21` line, hours above each bar); a bar opens the Time page for that day. Recharts.
