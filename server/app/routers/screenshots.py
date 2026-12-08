@@ -62,9 +62,9 @@ def read_jpeg(image: UploadFile) -> bytes:
     response_model=ScreenshotOut,
     responses={
         200: {"description": "This client id was uploaded before. The stored screenshot is returned unchanged."},
-        404: {"description": "You have no time entry with that client id."},
         413: {"description": "The image is bigger than 2 MB."},
         415: {"description": "The image is not a JPEG."},
+        422: {"description": "You have no time entry with that client id, or it does not contain `taken_at`."},
     },
 )
 def upload_screenshot(
@@ -92,13 +92,14 @@ def upload_screenshot(
         The stored screenshot.
 
     Raises:
-        HTTPException: 404 for an unknown entry, 413 or 415 for a bad image, 422 if taken outside the entry.
+        HTTPException: 413 or 415 for a bad image, 422 for an unknown entry or one that does not contain taken_at.
     """
     jpeg = read_jpeg(image)
     try:
         shot, created = screenshots.upload(session, user, client_id, entry_client_id, taken_at, jpeg)
     except screenshots.ScreenshotNotFound:
-        raise HTTPException(404, "Time entry not found") from None
+        # 422, not 404: a server without this route answers 404, and the app keeps its screenshots for that one.
+        raise HTTPException(422, "Time entry not found") from None
     except screenshots.NotInEntry:
         raise HTTPException(422, "A screenshot must be taken inside its time entry") from None
     if not created:

@@ -141,6 +141,7 @@ pub fn upload_entry(server_url: &str, token: &str, entry: &TimeEntry) -> Result<
 /// Uploads a screenshot as a multipart form, after its time entry. Sending it again is safe (one per `client_id`).
 ///
 /// `false` means the server will never take it: its entry is gone or was cut, or the file is.
+/// A 404 is an error instead: a server older than screenshots has no such route, and the screenshot waits.
 pub fn upload_screenshot(
     server_url: &str,
     token: &str,
@@ -176,7 +177,7 @@ pub fn upload_screenshot(
         )
         .send(&body[..]);
     if let Ok(response) = &sent
-        && matches!(response.status().as_u16(), 404 | 413 | 415 | 422)
+        && matches!(response.status().as_u16(), 413 | 415 | 422)
     {
         return Ok(false);
     }
