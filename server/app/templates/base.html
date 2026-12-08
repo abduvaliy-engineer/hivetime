@@ -10,25 +10,64 @@
 {# The server cannot know where the viewer is, and their day starts at their midnight. #}
 <script>document.cookie = "tz=" + Intl.DateTimeFormat().resolvedOptions().timeZone + "; path=/; max-age=31536000; samesite=lax"</script>
 <style>
-  body { font: 15px/1.5 system-ui, sans-serif; max-width: 70rem; margin: 0 auto; padding: 0 1rem 3rem; color: #222; }
-  header { display: flex; gap: 1.5rem; align-items: center; padding: 1rem 0; border-bottom: 1px solid #ddd; }
-  header form { margin-left: auto; }
-  nav a { margin-right: 1rem; }
-  table { border-collapse: collapse; width: 100%; margin: 1rem 0 2rem; }
-  caption { text-align: left; font-weight: 600; padding: .4rem 0; }
-  th, td { border-bottom: 1px solid #ddd; padding: .4rem .6rem; text-align: left; }
-  td.hours, th.hours { text-align: right; font-variant-numeric: tabular-nums; }
-  input, button { font: inherit; padding: .25rem .5rem; }
-  label { display: block; margin: .6rem 0; }
-  li, section > form { margin: .4rem 0; }
-  .archived input { color: #888; text-decoration: line-through; }
-  [role=alert] { background: #fde8e8; border: 1px solid #e0a0a0; padding: .6rem 1rem; }
+  /* HumbleBee AI tokens, see docs/DESIGN.md. */
+  @font-face { font-family: "Manrope"; src: url("/static/fonts/manrope.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+  @font-face { font-family: "IBM Plex Mono"; src: url("/static/fonts/ibm-plex-mono-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+  :root {
+    --bg: #111111; --bg-deep: #0c0c0c; --card: #171717; --card-hover: #1d1d1d;
+    --fg: #f1f1f1; --muted: #a1a1a1; --border: #ffffff21; --border-strong: #ffffff33;
+    --primary: #ffb902; --primary-hover: #ffc633; --primary-fg: #111111; --yellow-600: #cd8900;
+    --danger: #ff8a80;
+    --radius-sm: 4px; --radius-md: 6px; --radius-lg: 8px; --radius-xl: 12px;
+    --sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, monospace;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); }
+  header { position: sticky; top: 0; z-index: 1; display: flex; gap: 2rem; align-items: center; padding: .75rem max(1rem, calc((100% - 72rem) / 2)); background: var(--bg-deep); border-bottom: 1px solid var(--border); }
+  .brand { font-weight: 800; letter-spacing: -.01em; }
+  .brand span { color: var(--primary); }
+  nav { display: flex; gap: .25rem; }
+  nav a { color: var(--muted); text-decoration: none; padding: .35rem .75rem; border-radius: var(--radius-md); }
+  nav a:hover { color: var(--fg); background: var(--card-hover); }
+  header form { margin-left: auto; display: flex; gap: .75rem; align-items: center; color: var(--muted); font-size: 13px; }
+  main { max-width: 72rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+  h1 { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin: .5rem 0 1rem; }
+  a { color: var(--primary); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-xl); padding: 1rem 1.25rem; margin: 1rem 0 1.5rem; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  caption { text-align: left; font-weight: 700; padding: 0 0 .75rem; }
+  th, td { border-bottom: 1px solid var(--border); padding: .5rem .6rem; text-align: left; vertical-align: middle; }
+  th[scope=col] { color: var(--muted); font-weight: 600; font-size: 13px; }
+  tr:last-child > * { border-bottom: 0; }
+  .hours { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  td.total { color: var(--primary); }
+  .muted { color: var(--muted); }
+  input, button { font: inherit; color: inherit; min-height: 32px; }
+  input { background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-md); padding: .3rem .55rem; }
+  input[type=datetime-local] { font-family: var(--mono); font-size: 13px; }
+  button { cursor: pointer; background: var(--card-hover); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: .3rem .8rem; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 700; }
+  button.primary:hover { background: var(--primary-hover); }
+  button.danger { color: var(--danger); }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  label { display: block; margin: .75rem 0; color: var(--muted); }
+  label input { display: block; width: 100%; margin-top: .3rem; color: var(--fg); }
+  .row-form { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+  li { list-style: none; margin: .4rem 0; }
+  ul { padding-left: 1.25rem; }
+  .archived input { color: var(--muted); text-decoration: line-through; }
+  .week { display: flex; gap: 1rem; align-items: center; color: var(--muted); }
+  [role=alert] { background: #ff8a801a; border: 1px solid #ff8a8066; color: var(--fg); border-radius: var(--radius-lg); padding: .6rem 1rem; }
+  .login { max-width: 22rem; margin: 10vh auto; }
 </style>
 </head>
 {# hx-boost turns every link and form below into an htmx request that swaps the page without a full reload. #}
 <body hx-boost="true">
 <header>
-  <strong>hivetime</strong>
+  <strong class="brand">hive<span>time</span></strong>
   {% if user %}
   <nav>
     <a href="/">Hours</a>

@@ -68,6 +68,17 @@ class User(Base):
     role: Mapped[Role]
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
     organization: Mapped[Organization] = relationship()
+    # Set instead of deleting the row, so the person's past hours stay in reports (Q30).
+    removed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+    @property
+    def removed(self) -> bool:
+        """Whether the person was removed from the organization.
+
+        Returns:
+            True once removed_at is set.
+        """
+        return self.removed_at is not None
 
 
 class Token(Base):
@@ -121,3 +132,31 @@ class TimeEntry(Base):
     task: Mapped[Task] = relationship()
     started_at: Mapped[datetime] = mapped_column(UtcDateTime)
     stopped_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    # Set instead of deleting the row, so a re-sent upload of the same client_id cannot bring the entry back.
+    deleted_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+
+class ChangeAction(enum.StrEnum):
+    """What a change did to a time entry."""
+
+    EDIT = "edit"
+    DELETE = "delete"
+
+
+class TimeEntryChange(Base):
+    """One edit or delete of a time entry, with who did it and why (Q24, Q28)."""
+
+    __tablename__ = "time_entry_changes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entry_id: Mapped[int] = mapped_column(ForeignKey("time_entries.id"), index=True)
+    entry: Mapped[TimeEntry] = relationship()
+    changed_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    changer: Mapped[User] = relationship()
+    action: Mapped[ChangeAction]
+    old_started_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    old_stopped_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    new_started_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    new_stopped_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    reason: Mapped[str]
+    changed_at: Mapped[datetime] = mapped_column(UtcDateTime)

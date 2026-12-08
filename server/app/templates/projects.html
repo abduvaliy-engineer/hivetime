@@ -4,7 +4,7 @@
 {% endmacro %}
 {# One form for a project or a task: Rename sends the name, the other button also sends the new archived state. #}
 {% macro edit(action, row) %}
-<form method="post" action="{{ action }}" {% if row.archived %}class="archived"{% endif %}>
+<form method="post" action="{{ action }}" class="row-form{% if row.archived %} archived{% endif %}">
   {{ name_input(row.name) }}
   <button>Rename</button>
   <button name="archived" value="{{ 'false' if row.archived else 'true' }}">{{ "Restore" if row.archived else "Archive" }}</button>
@@ -13,15 +13,15 @@
 {% block content %}
 <h1>Projects</h1>
 {% for project in projects %}
-<section>
+<section class="card">
   {{ edit("/projects/%d"|format(project.id), project) }}
   <ul>
     {% for task in project.tasks %}
     <li>{{ edit("/tasks/%d"|format(task.id), task) }}</li>
     {% endfor %}
-    <li><form method="post" action="/projects/{{ project.id }}/tasks">{{ name_input(placeholder="New task") }} <button>Add task</button></form></li>
+    <li><form method="post" action="/projects/{{ project.id }}/tasks" class="row-form">{{ name_input(placeholder="New task") }} <button>Add task</button></form></li>
   </ul>
 </section>
 {% endfor %}
-<form method="post" action="/projects">{{ name_input(placeholder="New project") }} <button>Add project</button></form>
+<form method="post" action="/projects" class="row-form">{{ name_input(placeholder="New project") }} <button class="primary">Add project</button></form>
 {% endblock %}
