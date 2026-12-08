@@ -1,12 +1,13 @@
 """Dashboard pages: login, projects and tasks for an Owner, hours per member per day, edit and delete of time entries."""
 
+import os
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Cookie, Depends, Form, Request, Response
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import NaiveDatetime
 from sqlalchemy.orm import Session
@@ -100,7 +101,7 @@ def login(
         session: Database session.
 
     Returns:
-        A redirect to the hours page, or the login page with an error and status 401.
+        A redirect to the Dashboard, or the login page with an error and status 401.
     """
     try:
         token = auth.login(session, email.strip().lower(), password)
@@ -108,7 +109,7 @@ def login(
         return templates.TemplateResponse(
             request, "login.html", {"error": "Invalid email or password"}, status_code=401
         )
-    response = RedirectResponse("/", 303)
+    response = RedirectResponse("/dashboard", 303)
     # shortcut: the cookie is not Secure (plain HTTP on the tailnet); set Secure once the dashboard is served over HTTPS. CSRF: SameSite=Lax plus the Origin check in main.py.
     response.set_cookie("token", token, max_age=30 * 24 * 3600, httponly=True, samesite="lax")
     return response
@@ -350,3 +351,40 @@ def edit_task(
     except projects.TaskNotFound:
         return _error(request, owner, 404, "Task not found")
     return RedirectResponse("/projects", 303)
+
+
+# The React app's build; the Docker image puts it at /web/dist.
+WEB_DIST = Path(os.environ.get("WEB_DIST", Path(__file__).parents[3] / "web" / "dist"))
+
+
+@router.get("/dashboard/data")
+def dashboard_data(
+    today: date | None = None, user: User = Depends(dashboard_user), session: Session = Depends(get_session)
+) -> dict:
+    """Give the React Dashboard this week's and last week's hours per clock hour and today's entries.
+
+    Args:
+        today: The day to treat as today; defaults to today in Tashkent.
+        user: The logged-in user, from the cookie.
+        session: Database session.
+
+    Returns:
+        The page's data as JSON.
+    """
+    return dashboard.overview(session, user, today or dashboard.local_today())
+
+
+@router.get("/dashboard")
+def dashboard_page(user: User = Depends(dashboard_user)) -> Response:
+    """Serve the React Dashboard page.
+
+    Args:
+        user: The logged-in user; a visitor without a login goes to the login page first.
+
+    Returns:
+        The web app's index.html, or 503 when the web app was not built.
+    """
+    index = WEB_DIST / "index.html"
+    if not index.exists():
+        return PlainTextResponse("The web app is not built: run npm run build in web/", status_code=503)
+    return FileResponse(index)
