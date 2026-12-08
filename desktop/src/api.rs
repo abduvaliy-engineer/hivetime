@@ -47,6 +47,14 @@ pub struct Project {
     pub tasks: Vec<Task>,
 }
 
+/// Seconds with keyboard or mouse input in one 10-minute block.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ActivityBlock {
+    /// UTC, on a 10-minute mark.
+    pub block_start: String,
+    pub active_seconds: i64,
+}
+
 /// A finished time entry as `POST /api/time-entries` takes it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TimeEntry {
@@ -55,6 +63,8 @@ pub struct TimeEntry {
     /// UTC, like `2026-12-08T11:00:00Z`.
     pub started_at: String,
     pub stopped_at: String,
+    /// None when there was no idle source to measure input with.
+    pub activity: Option<Vec<ActivityBlock>>,
 }
 
 #[derive(Debug, PartialEq)]

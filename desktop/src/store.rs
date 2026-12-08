@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
-use crate::api::{Project, TimeEntry};
+use crate::api::{ActivityBlock, Project, TimeEntry};
 
 /// The time entry the timer is running on.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +30,8 @@ pub struct Store {
     conn: Connection,
     /// Email of the logged-in account: new entries are stamped with it and only its entries are uploaded.
     account: Option<String>,
+    /// Whether an idle source measures input, so new entries carry activity data.
+    tracks_activity: bool,
 }
 
 /// Where the database lives, `~/.local/share/hivetime/hivetime.db` on Linux.
@@ -85,10 +87,58 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 2 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE time_entries ADD COLUMN activity_known INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE activity_blocks (
+                     client_id TEXT NOT NULL,
+                     block_start INTEGER NOT NULL,
+                     active_seconds INTEGER NOT NULL,
+                     PRIMARY KEY (client_id, block_start)
+                 );
+                 PRAGMA user_version = 3;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self {
             conn,
             account: None,
+            tracks_activity: false,
         })
+    }
+
+    /// Marks new entries as measured by an idle source, or not.
+    pub fn set_tracks_activity(&mut self, tracks: bool) {
+        self.tracks_activity = tracks;
+    }
+
+    /// Adds seconds with input to a 10-minute block of the running entry; nothing when none runs.
+    pub fn add_active(&self, block_start: i64, seconds: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO activity_blocks (client_id, block_start, active_seconds)
+             SELECT client_id, ?1, ?2 FROM time_entries WHERE stopped_at IS NULL
+             ON CONFLICT (client_id, block_start) DO UPDATE
+             SET active_seconds = active_seconds + excluded.active_seconds",
+            (block_start, seconds),
+        )?;
+        Ok(())
+    }
+
+    /// The activity blocks of an entry, oldest first.
+    fn activity(&self, client_id: &str) -> rusqlite::Result<Vec<ActivityBlock>> {
+        self.conn
+            .prepare(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', block_start, 'unixepoch'), active_seconds
+                 FROM activity_blocks WHERE client_id = ?1 ORDER BY block_start",
+            )?
+            .query_map([client_id], |row| {
+                Ok(ActivityBlock {
+                    block_start: row.get(0)?,
+                    active_seconds: row.get(1)?,
+                })
+            })?
+            .collect()
     }
 
     /// Sets the account new entries belong to and whose entries are uploaded.
@@ -129,8 +179,15 @@ impl Store {
     pub fn start(&self, task_id: i64, now: i64) -> rusqlite::Result<Running> {
         self.stop(now)?;
         self.conn.execute(
-            "INSERT INTO time_entries (client_id, task_id, started_at, account) VALUES (?1, ?2, ?3, ?4)",
-            (Uuid::new_v4().to_string(), task_id, now, &self.account),
+            "INSERT INTO time_entries (client_id, task_id, started_at, account, activity_known)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            (
+                Uuid::new_v4().to_string(),
+                task_id,
+                now,
+                &self.account,
+                self.tracks_activity,
+            ),
         )?;
         Ok(Running {
             task_id,
@@ -166,24 +223,36 @@ impl Store {
 
     /// The stopped time entries of the current account the server does not have yet, oldest first.
     pub fn unsynced(&self) -> rusqlite::Result<Vec<TimeEntry>> {
-        self.conn
+        let rows: Vec<(TimeEntry, bool)> = self
+            .conn
             .prepare(
                 "SELECT client_id, task_id,
                         strftime('%Y-%m-%dT%H:%M:%SZ', started_at, 'unixepoch'),
-                        strftime('%Y-%m-%dT%H:%M:%SZ', stopped_at, 'unixepoch')
+                        strftime('%Y-%m-%dT%H:%M:%SZ', stopped_at, 'unixepoch'),
+                        activity_known
                  FROM time_entries
                  WHERE stopped_at IS NOT NULL AND synced = 0
                    AND (account IS NULL OR account = ?1)
                  ORDER BY started_at",
             )?
             .query_map([&self.account], |row| {
-                Ok(TimeEntry {
+                let entry = TimeEntry {
                     client_id: row.get(0)?,
                     task_id: row.get(1)?,
                     started_at: row.get(2)?,
                     stopped_at: row.get(3)?,
-                })
+                    activity: None,
+                };
+                Ok((entry, row.get(4)?))
             })?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(mut entry, known)| {
+                if known {
+                    entry.activity = Some(self.activity(&entry.client_id)?);
+                }
+                Ok(entry)
+            })
             .collect()
     }
 
