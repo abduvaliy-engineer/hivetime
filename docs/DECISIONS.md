@@ -137,7 +137,12 @@
 - Q141: Decisions that clashed on `dev` are renumbered: the installer's Q92 to Q94 become Q142 to Q144, the workers' Q95 and Q96 become Q145 and Q146.
 - Backend PR order: 1 Postgres + test switch + 4 workers; 2 copy command; 3 list limits + indexes; 3b entry timezone; 4 totals; 5 load test; 6 running entries + last seen; 7a project members + Everyone; 7b Project manager rights; 8 desktop sends at Start.
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
+- Q145: Fable workers on the `hivetime` kanban board write the backend PRs; Claude reviews them and merges each into `dev` once its tests pass. Overrides "Abduvaliy merges" in the handoff.
+- Q146: The open details of PR 4 and PR 6 are asked of Abduvaliy when each PR comes up.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
+- Q142: `hivetime.sh` at the repo root installs the desktop app per user by building it from source with cargo (`~/.local/bin`, a desktop entry and icon). No sudo, no prebuilt binaries.
+- Q143: Releases follow SemVer as git tags `vX.Y.Z` matching `desktop/Cargo.toml`. 0.x releases until the web dashboard ships, then 1.0.0 (Q138: when all four pages have replaced the Jinja2 pages). Steps in `docs/RELEASING.md`.
+- Q144: `hivetime.sh` commands: install [version], uninstall [--purge], update, status, version. Uninstall keeps the config and the local time entries unless `--purge`.
 - Design: HumbleBee AI website colors and fonts, see docs/DESIGN.md.
 
 ## Spike results

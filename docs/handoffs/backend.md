@@ -1,6 +1,6 @@
 # Handoff: backend for scale
 
-For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q55 to Q86) and `GLOSSARY.md` first. Every PR: branch `feature/<name>` off `dev`, one `test:` commit with failing tests, then the `feat:` commit, PR into `dev`. Abduvaliy merges.
+For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q55 to Q86) and `GLOSSARY.md` first. Every PR: branch `feature/<name>` off `dev`, one `test:` commit with failing tests, then the `feat:` commit, PR into `dev`. Do not merge: Claude reviews and merges (Q145).
 
 ## Goal
 Grow the current FastAPI server (no rewrite) to about 1,000 people across several organizations, invite-only, tailnet-only. solidtime (`humblebeeai/int-fullstack-timetracker`, AGPL, Laravel) was read for API ideas only: copy no code.
