@@ -9,6 +9,7 @@ CLIENT_ID = "0b0e7a52-6f0c-4d2a-9c58-1d0f6a1f3b11"
 OTHER_CLIENT_ID = "5f1c9d1e-93a4-4c0b-8a57-2f6f0c1e7d22"
 START = "2026-12-08T09:00:00Z"
 STOP = "2026-12-08T10:30:00Z"
+REASON = "Forgot to stop the timer"
 
 
 @pytest.fixture
@@ -168,7 +169,7 @@ def test_owner_edits_the_times_of_a_members_entry(client, owner, member, task): 
     entry = uploaded(client, member, task)
     changes = {"started_at": "2026-12-08T09:15:00Z", "stopped_at": "2026-12-08T10:00:00Z"}
 
-    response = client.patch(f"/api/time-entries/{entry['id']}", json=changes, headers=owner)
+    response = client.patch(f"/api/time-entries/{entry['id']}", json={**changes, "reason": REASON}, headers=owner)
 
     assert response.status_code == 200
     assert response.json() == {**entry, **changes}
@@ -179,7 +180,7 @@ def test_member_edits_only_the_stop_of_their_own_entry(client, member, task):  #
     entry = uploaded(client, member, task)
 
     response = client.patch(
-        f"/api/time-entries/{entry['id']}", json={"started_at": None, "stopped_at": "2026-12-08T10:00:00Z"}, headers=member
+        f"/api/time-entries/{entry['id']}", json={"started_at": None, "stopped_at": "2026-12-08T10:00:00Z", "reason": REASON}, headers=member
     )
 
     assert response.status_code == 200
@@ -189,7 +190,7 @@ def test_member_edits_only_the_stop_of_their_own_entry(client, member, task):  #
 def test_edit_rejects_a_stop_that_is_not_after_the_start(client, member, task):  # noqa: F811
     entry = uploaded(client, member, task)
 
-    response = client.patch(f"/api/time-entries/{entry['id']}", json={"stopped_at": "2026-12-08T08:00:00Z"}, headers=member)
+    response = client.patch(f"/api/time-entries/{entry['id']}", json={"stopped_at": "2026-12-08T08:00:00Z", "reason": REASON}, headers=member)
 
     assert response.status_code == 422
     assert list_entries(client, member) == [entry]
@@ -198,7 +199,7 @@ def test_edit_rejects_a_stop_that_is_not_after_the_start(client, member, task): 
 def test_member_cannot_edit_the_entry_of_someone_else(client, owner, member, task):  # noqa: F811
     entry = uploaded(client, owner, task)
 
-    response = client.patch(f"/api/time-entries/{entry['id']}", json={"stopped_at": "2026-12-08T10:00:00Z"}, headers=member)
+    response = client.patch(f"/api/time-entries/{entry['id']}", json={"stopped_at": "2026-12-08T10:00:00Z", "reason": REASON}, headers=member)
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Time entry not found"}
@@ -209,7 +210,7 @@ def test_owner_cannot_edit_an_entry_of_another_organization(client, member, task
     entry = uploaded(client, member, task)
 
     response = client.patch(
-        f"/api/time-entries/{entry['id']}", json={"stopped_at": "2026-12-08T10:00:00Z"}, headers=other_owner
+        f"/api/time-entries/{entry['id']}", json={"stopped_at": "2026-12-08T10:00:00Z", "reason": REASON}, headers=other_owner
     )
 
     assert response.status_code == 404
@@ -218,7 +219,7 @@ def test_owner_cannot_edit_an_entry_of_another_organization(client, member, task
 
 
 def test_edit_answers_404_for_an_unknown_entry(client, owner):  # noqa: F811
-    response = client.patch("/api/time-entries/999", json={"stopped_at": STOP}, headers=owner)
+    response = client.patch("/api/time-entries/999", json={"stopped_at": STOP, "reason": REASON}, headers=owner)
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Time entry not found"}
@@ -227,7 +228,7 @@ def test_edit_answers_404_for_an_unknown_entry(client, owner):  # noqa: F811
 def test_owner_deletes_a_members_entry(client, owner, member, task):  # noqa: F811
     entry = uploaded(client, member, task)
 
-    response = client.delete(f"/api/time-entries/{entry['id']}", headers=owner)
+    response = client.delete(f"/api/time-entries/{entry['id']}", params={"reason": REASON}, headers=owner)
 
     assert response.status_code == 204
     assert list_entries(client, member) == []
@@ -236,7 +237,7 @@ def test_owner_deletes_a_members_entry(client, owner, member, task):  # noqa: F8
 def test_member_deletes_their_own_entry(client, member, task):  # noqa: F811
     entry = uploaded(client, member, task)
 
-    response = client.delete(f"/api/time-entries/{entry['id']}", headers=member)
+    response = client.delete(f"/api/time-entries/{entry['id']}", params={"reason": REASON}, headers=member)
 
     assert response.status_code == 204
     assert list_entries(client, member) == []
@@ -245,7 +246,7 @@ def test_member_deletes_their_own_entry(client, member, task):  # noqa: F811
 def test_member_cannot_delete_the_entry_of_someone_else(client, owner, member, task):  # noqa: F811
     entry = uploaded(client, owner, task)
 
-    response = client.delete(f"/api/time-entries/{entry['id']}", headers=member)
+    response = client.delete(f"/api/time-entries/{entry['id']}", params={"reason": REASON}, headers=member)
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Time entry not found"}
@@ -255,7 +256,7 @@ def test_member_cannot_delete_the_entry_of_someone_else(client, owner, member, t
 def test_owner_cannot_delete_an_entry_of_another_organization(client, member, task, other_owner):  # noqa: F811
     entry = uploaded(client, member, task)
 
-    response = client.delete(f"/api/time-entries/{entry['id']}", headers=other_owner)
+    response = client.delete(f"/api/time-entries/{entry['id']}", params={"reason": REASON}, headers=other_owner)
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Time entry not found"}
@@ -263,7 +264,7 @@ def test_owner_cannot_delete_an_entry_of_another_organization(client, member, ta
 
 
 def test_delete_answers_404_for_an_unknown_entry(client, owner):  # noqa: F811
-    response = client.delete("/api/time-entries/999", headers=owner)
+    response = client.delete("/api/time-entries/999", params={"reason": REASON}, headers=owner)
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Time entry not found"}

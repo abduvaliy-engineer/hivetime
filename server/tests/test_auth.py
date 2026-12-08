@@ -1,13 +1,34 @@
 """Tests for registration, login, tokens and the Owner and Member roles."""
 
+from types import SimpleNamespace
+
 from sqlalchemy import text
+
+from app.db import get_session
+from app.main import app
+from app.services import auth
 
 OWNER = {"email": "ada@example.com", "password": "correct horse", "organization_name": "Hive"}
 MEMBER = {"email": "bob@example.com", "password": "battery staple"}
 
 
 def register(client, **overrides):
-    return client.post("/api/auth/register", json={**OWNER, **overrides})
+    """Create an organization and its Owner the way the create-owner command does (Q29: no sign-up API).
+
+    Args:
+        client: The test client, whose session override points at the test database.
+        **overrides: Fields to change from OWNER.
+
+    Returns:
+        An object with the status_code the old sign-up API answered: 201, or 409 for a taken email.
+    """
+    body = {**OWNER, **overrides}
+    session = next(app.dependency_overrides[get_session]())
+    try:
+        user = auth.register(session, body["email"].lower(), body["password"], body["organization_name"])
+    except auth.EmailTaken:
+        return SimpleNamespace(status_code=409)
+    return SimpleNamespace(status_code=201, user_id=user.id)
 
 
 def login(client, email=OWNER["email"], password=OWNER["password"]):
@@ -33,16 +54,6 @@ def add_member(client, headers, **overrides):
     return client.post("/api/members", json={**MEMBER, **overrides}, headers=headers)
 
 
-def test_register_creates_an_organization_with_the_user_as_owner(client):
-    response = register(client)
-
-    assert response.status_code == 201
-    body = response.json()
-    assert body["email"] == "ada@example.com"
-    assert body["role"] == "owner"
-    assert body["organization"]["name"] == "Hive"
-    assert "password" not in response.text
-
 
 def test_register_stores_the_password_hashed_with_argon2id(client, engine):
     assert register(client).status_code == 201
@@ -53,24 +64,7 @@ def test_register_stores_the_password_hashed_with_argon2id(client, engine):
     assert OWNER["password"] not in stored
 
 
-def test_register_rejects_an_email_that_is_already_taken(client):
-    assert register(client).status_code == 201
 
-    response = register(client, email="Ada@Example.com", organization_name="Other")
-
-    assert response.status_code == 409
-
-
-def test_register_rejects_a_password_shorter_than_8_characters(client):
-    response = register(client, password="short12")
-
-    assert response.status_code == 422
-
-
-def test_register_rejects_a_malformed_email(client):
-    response = register(client, email="not-an-email")
-
-    assert response.status_code == 422
 
 
 def test_login_returns_a_token_that_identifies_the_user(client):
@@ -80,7 +74,9 @@ def test_login_returns_a_token_that_identifies_the_user(client):
     response = client.get("/api/auth/me", headers=bearer(token_for(client)))
 
     assert response.status_code == 200
-    assert response.json() == registered.json()
+    assert response.json()["id"] == registered.user_id
+    assert response.json()["role"] == "owner"
+    assert response.json()["organization"]["name"] == "Hive"
 
 
 def test_login_ignores_email_case(client):
@@ -176,3 +172,9 @@ def test_add_member_rejects_an_email_that_is_already_taken(client):
     response = add_member(client, headers, email=OWNER["email"])
 
     assert response.status_code == 409
+
+
+def test_there_is_no_sign_up_api(client):
+    response = client.post("/api/auth/register", json=OWNER)
+
+    assert response.status_code == 404
