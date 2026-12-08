@@ -1,6 +1,6 @@
 # Handoff: web Dashboard page
 
-For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q133), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
+For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q140), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
 
 ## Design
 Clickable demo: https://claude.ai/artifact/KdrjEZB6qR1BBBGbirDZ1S
@@ -9,7 +9,7 @@ Clickable demo: https://claude.ai/artifact/KdrjEZB6qR1BBBGbirDZ1S
 - Colors and fonts are the `docs/DESIGN.md` tokens; Manrope for text, IBM Plex Mono for every number. Contrast checked: muted `#a1a1a1` on card `#171717` is about 7:1, honey `#ffb902` on `#111111` about 11:1.
 
 ## Stack (Q49b)
-React + Vite + shadcn/ui + Recharts in `web/`, built to static files that FastAPI serves (one service, one image). Login uses the httpOnly cookie the API accepts (Q53). The Jinja2 pages stay until each React page replaces them (Q54). This is the first web page, so its PR also sets up `web/` and the app shell (sidebar, top bar).
+React + Vite + shadcn/ui + Recharts in `web/`, built to static files that FastAPI serves (one service, one image). Start `web/` from the shadcn preset `b6XtzPPlzN` (Q136): open https://ui.shadcn.com/create?preset=b6XtzPPlzN, press Get Code, pick Vite, run the command it gives. That brings Mira style, Base UI, Phosphor icons, default radius and Inverted / Solid menus. Then set its CSS variables to the `docs/DESIGN.md` tokens (background `#111111`, card `#171717`, primary `#ffb902`, chart `#ffb902` / `#cd8900`, borders `#ffffff21`) and swap its fonts for Manrope (text) and IBM Plex Mono (numbers), bundled, no CDN. Login uses the httpOnly cookie the API accepts (Q53). The Jinja2 pages stay until each React page replaces them (Q54). This is the first web page, so its PR also sets up `web/` and the app shell (sidebar, top bar).
 
 ## What the page shows
 Layout follows solidtime's Dashboard (layout only: solidtime is AGPL, so rebuild it in our own code with our tokens, copy no code or CSS; Q48).
@@ -18,7 +18,7 @@ Sidebar (Q104): the logo `desktop/assets/logo-256.png` (honeycomb cell with a cl
 
 Header (Q114 to Q117, from Hubstaff's Dashboard):
 - "Dashboard" (24 px, 800), and under it the Monday week in muted 14 px: "Mon, Dec 7 – Sun, Dec 13, 2026".
-- ME / ALL tabs for an Owner or Project manager, ALL selected by default; a Member gets no tabs. Use shadcn `Tabs` (Radix gives `role="tab"`, `aria-selected` and arrow keys). Selected tab: `#f1f1f1` text with a 2 px honey underline; the other muted. ME passes `member_id=<own id>` to every totals call on the page; ALL passes none.
+- ME / ALL tabs for an Owner or Project manager, ALL selected by default; a Member gets no tabs. Use shadcn `Tabs` (Base UI gives `role="tab"`, `aria-selected` and arrow keys). Selected tab: `#f1f1f1` text with a 2 px honey underline; the other muted. ME passes `member_id=<own id>` to every totals call on the page; ALL passes none.
 - Three tiles in a row (wrap under 900 px): WEEKLY ACTIVITY (hours-weighted %), WORKED THIS WEEK (`h:mm:ss`), PROJECTS WORKED (distinct projects with time this week). Label 12 px bold muted caps, value 28 px IBM Plex Mono.
 - Under each value, the change from last week: honey "▲ 6%" when up, muted "▼ 6:23:22" when down, muted "– no time last week" when last week is empty. Arrows never carry the meaning alone: the sign is in the words for screen readers (for example `aria-label="Up 6% from last week"`).
 - On the right of each tile, a 104 x 40 honey line of the week's days up to today (no points for future days, a dot on today; a day with no activity measured has no point on the activity line). The svg has an `aria-label` listing each day's value.
@@ -65,7 +65,10 @@ Timezones (Q101, Q102): no switch and no timezone picker. Every time shows on th
 - Minjun's entry tracked in `Asia/Seoul` shows 09:00 to 18:00 with "Seoul" in a browser set to Tashkent.
 - A new organization with no entries shows the empty line in every card.
 
-## Open (settle with Abduvaliy before building)
+## Release and order (Q137 to Q140)
+- This page is release 1 of the web app, a 0.x minor (Q138). Time, Projects and Members follow as their own releases, each designed first.
+- Login stays the Jinja2 `/login` page for now (Q139); after login it sends the person to the React Dashboard.
+- Build backend PR 4 first (`member_id`, `hour`, `sub_group` on totals), then this page (Q140). Until PR 6 lands, the Timesheet shows no running entry and Team now shows its empty line; until screenshots land, Recent activity shows its empty line.
+
+## Open
 - The demo hides Members in the sidebar for anyone but the Owner. Confirm when the Members page is grilled.
-- The login page is not designed yet.
-- Waits for backend PRs 3, 4 (with `sub_group`) and 6.

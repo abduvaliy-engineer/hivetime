@@ -129,6 +129,12 @@
 - Q132: Cells are hover-only (tooltip "Tue 17:00 to 18:00 · 23 min · task"); each row is one link whose label gives the day's hours and tracked spans in words.
 - Q133: Built on the demo board with real hours.
 - Q135: This week's honeycomb rows show only the day name (Mon to Sun), no dates. The honeycomb and Timesheet fit their cards without scrolling at desktop widths; where a narrow screen still scrolls, the scrollbar is thin and dark.
+- Q136: `web/` starts from the shadcn preset `b6XtzPPlzN` (https://ui.shadcn.com/create?preset=b6XtzPPlzN, Get Code, Vite): Mira style, Base UI, Phosphor icons, default radius, Inverted / Solid menus with a Subtle accent. Its colors and fonts are replaced by `docs/DESIGN.md` (neutrals `#111111` / `#171717`, honey `#ffb902`, Manrope, IBM Plex Mono for numbers), so web and desktop still match.
+- Q137: The Dashboard design is final; the builder builds it from `docs/handoffs/web-dashboard-page.md`, with the demo board as the picture.
+- Q138: One release per page, in order Dashboard, Time, Projects, Members; each page is grilled, designed and handed off before it is built. The Dashboard ships as a 0.x minor release; 1.0.0 comes when all four pages have replaced the Jinja2 pages (Q54).
+- Q139: The first release keeps the Jinja2 `/login` page, which sets the cookie the API accepts (Q53); a React login comes later with Settings.
+- Q140: Build order: backend PR 4 (totals with `member_id`, `hour`, `sub_group`), then `web/`. Parts that need PR 6 (Running in the Timesheet, Team now) or screenshots (Recent activity) ship showing their empty line until those land.
+- Q141: Decisions that clashed on `dev` are renumbered: the installer's Q92 to Q94 become Q142 to Q144, the workers' Q95 and Q96 become Q145 and Q146.
 - Backend PR order: 1 Postgres + test switch + 4 workers; 2 copy command; 3 list limits + indexes; 3b entry timezone; 4 totals; 5 load test; 6 running entries + last seen; 7a project members + Everyone; 7b Project manager rights; 8 desktop sends at Start.
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
