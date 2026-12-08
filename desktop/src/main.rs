@@ -956,4 +956,11 @@ mod tests {
         );
         assert_eq!(fonts.families[&egui::FontFamily::Monospace][0], "plex-mono");
     }
+
+    #[test]
+    fn the_window_icon_is_the_hivetime_logo() {
+        let icon = theme::icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    }
 }
