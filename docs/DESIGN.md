@@ -1,6 +1,6 @@
 # Design
 
-Colors and fonts follow the HumbleBee AI website (humblebee.ai CSS, read Dec 2026). Dark theme only.
+Colors and fonts follow the HumbleBee AI website (humblebee.ai CSS, read Dec 2026). Dark theme only. Layout, spacing, hierarchy and accessibility follow the `apple-design` skill (Apple HIG, cross-platform notes for desktop and web).
 
 | Token | Value | Use |
 |---|---|---|

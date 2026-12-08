@@ -24,7 +24,11 @@
 - Q22: Name is hivetime.
 - Q24: Members may edit their own time, but only with a reason, like Hubstaff (details in Open).
 - Q25: Tokens do not expire. Offboarding = remove the user, which kills their token at once (token lookup joins users; already true in PR #2).
-- Q25b: Invite-only. No open sign-up (details in Open).
+- Q25b/Q29: No open sign-up. Invites are on hold: for now only the first Owner (Abduvaliy's email), created by a server command, can log in.
+- Q26: Moot once sign-up is removed.
+- Q27: No. Q31: PRs 1-5 merged as they were; review fixes plus Q24/Q28/Q30 go in one follow-up PR.
+- Q28: Member edits/deletes own time with a required reason; Owner sees the change history; no approval step for now.
+- Q30: Removing a person kills their login and token but keeps their past hours, shown as "<name> (removed)".
 - Design: HumbleBee AI website colors and fonts, see docs/DESIGN.md.
 
 ## Spike results
