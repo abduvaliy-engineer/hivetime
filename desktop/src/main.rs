@@ -3,6 +3,7 @@
 mod api;
 mod config;
 mod store;
+mod theme;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -47,9 +48,11 @@ struct App {
 
 impl App {
     fn new(config_path: PathBuf, store_path: PathBuf) -> rusqlite::Result<Self> {
-        let store = Store::open(&store_path)?;
+        let mut store = Store::open(&store_path)?;
+        let config = Config::load(&config_path);
+        store.set_account(config.account.as_deref());
         Ok(Self {
-            config: Config::load(&config_path),
+            config,
             config_path,
             email: String::new(),
             password: String::new(),
@@ -58,7 +61,7 @@ impl App {
             projects: store.projects()?,
             project: None,
             task: None,
-            // shortcut: an entry left running by a crash goes on and counts the time the app was down, end it at a last-seen time once idle detection (phase 2) records one.
+            // shortcut: an entry left running by a crash, or while the laptop sleeps, goes on and counts that time; end it at a last-seen time once idle detection (phase 2) records one.
             running: store.running()?,
             store,
             pending: None,
@@ -160,8 +163,18 @@ impl App {
     fn log_out(&mut self) {
         // The time tracked so far belongs to the user who is leaving.
         self.stop_timer(now());
+        // An answer still on its way belongs to the old login.
+        self.pending = None;
         self.config.token = None;
+        self.config.account = None;
+        self.store.set_account(None);
         self.user = None;
+        self.projects.clear();
+        self.project = None;
+        self.task = None;
+        if let Err(e) = self.store.clear_projects() {
+            self.message = format!("Could not clear the projects: {e}");
+        }
         self.save();
     }
 
@@ -186,6 +199,11 @@ impl App {
             Reply::Me(Ok(user)) => {
                 // The server answers again, so an older "could not reach" no longer holds.
                 self.message.clear();
+                if self.config.account.as_deref() != Some(user.email.as_str()) {
+                    self.config.account = Some(user.email.clone());
+                    self.store.set_account(Some(&user.email));
+                    self.save();
+                }
                 self.user = Some(user);
                 self.request_as_user(ctx, |url, token| Reply::Projects(api::projects(url, token)));
             }
@@ -270,7 +288,13 @@ impl App {
     fn timer(&mut self, ui: &mut egui::Ui) {
         if let Some(running) = &self.running {
             ui.label(self.task_label(running.task_id));
-            ui.heading(clock(now() - running.started_at));
+            // The one bold element of the window: the running clock in honey yellow.
+            ui.label(
+                egui::RichText::new(clock(now() - running.started_at))
+                    .monospace()
+                    .size(40.0)
+                    .color(theme::PRIMARY),
+            );
             // The clock on screen moves once a second.
             ui.ctx().request_repaint_after(Duration::from_secs(1));
             if ui.button("Stop").clicked() {
@@ -297,7 +321,13 @@ impl App {
                 }
             }
         });
-        let start = ui.add_enabled(self.task.is_some(), egui::Button::new("Start"));
+        let label = egui::RichText::new("Start")
+            .strong()
+            .color(theme::PRIMARY_FG);
+        let start = ui.add_enabled(
+            self.task.is_some(),
+            egui::Button::new(label).fill(theme::PRIMARY),
+        );
         if start.clicked() {
             self.start_timer(now());
         }
@@ -362,7 +392,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "hivetime",
         options,
-        Box::new(|_cc| Ok(Box::new(App::new(config::path(), store::path())?))),
+        Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(App::new(config::path(), store::path())?))
+        }),
     )
 }
 
@@ -384,6 +417,7 @@ mod tests {
         Config {
             server_url: "http://127.0.0.1:9".into(),
             token: token.map(Into::into),
+            account: None,
         }
         .save(&path)
         .unwrap();
@@ -821,5 +855,105 @@ mod tests {
             Some("tok-123")
         );
         assert_eq!(app.message, "Could not reach the server");
+    }
+
+    fn user_named(email: &str) -> User {
+        User {
+            email: email.into(),
+            ..user()
+        }
+    }
+
+    #[test]
+    fn log_out_drops_a_request_still_on_its_way() {
+        let mut app = app("log-out-pending", Some("tok-123"));
+        app.check_token(&egui::Context::default());
+        assert!(app.pending.is_some());
+        app.log_out();
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn the_account_is_remembered_on_disk() {
+        let mut app = app("account-saved", Some("tok-123"));
+        app.handle(&egui::Context::default(), Reply::Me(Ok(user())));
+        assert_eq!(
+            Config::load(&app.config_path).account.as_deref(),
+            Some("owner@example.com")
+        );
+    }
+
+    #[test]
+    fn log_out_forgets_the_account_and_the_cached_projects() {
+        let mut app = app("log-out-cache", Some("tok-123"));
+        app.handle(&egui::Context::default(), Reply::Me(Ok(user())));
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        app.log_out();
+        assert_eq!(app.projects, vec![]);
+        assert_eq!(stored(&app).projects().unwrap(), vec![]);
+        assert_eq!(Config::load(&app.config_path).account, None);
+    }
+
+    #[test]
+    fn the_next_account_does_not_upload_the_time_of_the_one_before() {
+        let ctx = egui::Context::default();
+        let mut app = app("two-accounts", Some("tok-123"));
+        app.handle(&ctx, Reply::Me(Ok(user_named("ada@example.com"))));
+        app.pending = None;
+        app.task = Some(11);
+        app.start_timer(1000);
+        app.stop_timer(1060);
+        app.log_out();
+        app.handle(&ctx, Reply::Login(Ok("tok-bob".into())));
+        app.pending = None;
+        app.handle(&ctx, Reply::Me(Ok(user_named("bob@example.com"))));
+        app.pending = None;
+        app.handle(&ctx, Reply::Projects(Ok(projects())));
+        assert!(app.pending.is_none(), "an upload started for Bob");
+        assert_eq!(stored(&app).entries().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_first_account_gets_its_time_uploaded_when_it_logs_in_again() {
+        let ctx = egui::Context::default();
+        let mut app = app("account-back", Some("tok-123"));
+        app.handle(&ctx, Reply::Me(Ok(user_named("ada@example.com"))));
+        app.pending = None;
+        app.task = Some(11);
+        app.start_timer(1000);
+        app.stop_timer(1060);
+        app.log_out();
+        app.handle(&ctx, Reply::Login(Ok("tok-ada".into())));
+        app.pending = None;
+        app.handle(&ctx, Reply::Me(Ok(user_named("ada@example.com"))));
+        app.pending = None;
+        app.handle(&ctx, Reply::Projects(Ok(projects())));
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
+    fn the_window_uses_the_humblebee_theme() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let visuals = ctx.style().visuals.clone();
+        assert!(visuals.dark_mode);
+        assert_eq!(
+            visuals.panel_fill,
+            egui::Color32::from_rgb(0x11, 0x11, 0x11)
+        );
+        assert_eq!(visuals.selection.bg_fill, theme::PRIMARY);
+        assert_eq!(theme::PRIMARY, egui::Color32::from_rgb(0xff, 0xb9, 0x02));
+    }
+
+    #[test]
+    fn the_theme_bundles_manrope_and_plex_mono() {
+        let fonts = theme::fonts();
+        assert!(fonts.font_data.contains_key("manrope"));
+        assert!(fonts.font_data.contains_key("plex-mono"));
+        assert_eq!(
+            fonts.families[&egui::FontFamily::Proportional][0],
+            "manrope"
+        );
+        assert_eq!(fonts.families[&egui::FontFamily::Monospace][0], "plex-mono");
     }
 }

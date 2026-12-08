@@ -74,6 +74,12 @@ struct TokenOut {
 pub fn login(server_url: &str, email: &str, password: &str) -> Result<String, ApiError> {
     let request = agent().post(url(server_url, "/api/auth/login"));
     let sent = request.send_json(serde_json::json!({"email": email, "password": password}));
+    // The server checks the email's shape; its 422 body is meant for programs, not people.
+    if let Ok(response) = &sent
+        && response.status().as_u16() == 422
+    {
+        return Err(ApiError::Other("Check the email address".into()));
+    }
     read::<TokenOut>(server_url, sent).map(|out| out.token)
 }
 
@@ -480,5 +486,14 @@ mod tests {
             panic!("expected ApiError::Other");
         };
         assert!(message.contains(&url), "{message}");
+    }
+
+    #[test]
+    fn login_with_a_malformed_email_says_to_check_it() {
+        let (url, _server) = fake_server("422 Unprocessable Entity", r#"{"detail": []}"#);
+        assert_eq!(
+            login(&url, "not-an-email", "secret-pass"),
+            Err(ApiError::Other("Check the email address".into()))
+        );
     }
 }

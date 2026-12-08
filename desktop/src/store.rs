@@ -28,6 +28,8 @@ pub struct Entry {
 
 pub struct Store {
     conn: Connection,
+    /// Email of the logged-in account: new entries are stamped with it and only its entries are uploaded.
+    account: Option<String>,
 }
 
 /// Where the database lives, `~/.local/share/hivetime/hivetime.db` on Linux.
@@ -46,6 +48,12 @@ impl Store {
             let _ = fs::create_dir_all(dir);
         }
         let conn = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Same as the config: the times and task names are the user's own.
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
         // shortcut: the projects are kept as the server's JSON in one row, use tables once a query has to join them.
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects_cache (
@@ -68,7 +76,30 @@ impl Store {
                  COMMIT;",
             )?;
         }
-        Ok(Self { conn })
+        // Entries made before accounts were recorded keep a NULL account and go to whoever logs in next.
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 1 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE time_entries ADD COLUMN account TEXT;
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
+        Ok(Self {
+            conn,
+            account: None,
+        })
+    }
+
+    /// Sets the account new entries belong to and whose entries are uploaded.
+    pub fn set_account(&mut self, account: Option<&str>) {
+        self.account = account.map(Into::into);
+    }
+
+    /// Forgets the cached projects, which belong to the account that logged out.
+    pub fn clear_projects(&self) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM projects_cache", [])?;
+        Ok(())
     }
 
     /// Replaces the cached projects and tasks with what the server sent.
@@ -98,8 +129,8 @@ impl Store {
     pub fn start(&self, task_id: i64, now: i64) -> rusqlite::Result<Running> {
         self.stop(now)?;
         self.conn.execute(
-            "INSERT INTO time_entries (client_id, task_id, started_at) VALUES (?1, ?2, ?3)",
-            (Uuid::new_v4().to_string(), task_id, now),
+            "INSERT INTO time_entries (client_id, task_id, started_at, account) VALUES (?1, ?2, ?3, ?4)",
+            (Uuid::new_v4().to_string(), task_id, now, &self.account),
         )?;
         Ok(Running {
             task_id,
@@ -133,9 +164,8 @@ impl Store {
             .optional()
     }
 
-    /// The stopped time entries the server does not have yet, oldest first.
+    /// The stopped time entries of the current account the server does not have yet, oldest first.
     pub fn unsynced(&self) -> rusqlite::Result<Vec<TimeEntry>> {
-        // shortcut: an entry carries no user and is uploaded as whoever is logged in, add a user column once two people share one computer.
         self.conn
             .prepare(
                 "SELECT client_id, task_id,
@@ -143,9 +173,10 @@ impl Store {
                         strftime('%Y-%m-%dT%H:%M:%SZ', stopped_at, 'unixepoch')
                  FROM time_entries
                  WHERE stopped_at IS NOT NULL AND synced = 0
+                   AND (account IS NULL OR account = ?1)
                  ORDER BY started_at",
             )?
-            .query_map([], |row| {
+            .query_map([&self.account], |row| {
                 Ok(TimeEntry {
                     client_id: row.get(0)?,
                     task_id: row.get(1)?,
@@ -538,5 +569,61 @@ mod tests {
         let waiting = Store::open(&path).unwrap().unsynced().unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].client_id, "3e75626a-9aaa-4395-ad52-07bf974bb1e5");
+    }
+
+    #[test]
+    fn an_entry_belongs_to_the_account_it_was_started_under() {
+        let mut store = Store::open(&db_path("account")).unwrap();
+        store.set_account(Some("ada@example.com"));
+        store.start(11, 1000).unwrap();
+        store.stop(1060).unwrap();
+        assert_eq!(store.unsynced().unwrap().len(), 1);
+        store.set_account(Some("bob@example.com"));
+        assert_eq!(store.unsynced().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn entries_from_before_accounts_go_to_whoever_logs_in() {
+        let path = db_path("account-legacy");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // The table as the sync PR left it: user_version 1, no account column.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE time_entries (
+                     client_id TEXT PRIMARY KEY,
+                     task_id INTEGER NOT NULL,
+                     started_at INTEGER NOT NULL,
+                     stopped_at INTEGER,
+                     synced INTEGER NOT NULL DEFAULT 0
+                 );
+                 INSERT INTO time_entries VALUES ('3e75626a-9aaa-4395-ad52-07bf974bb1e5', 11, 1000, 1060, 0);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        let mut store = Store::open(&path).unwrap();
+        store.set_account(Some("ada@example.com"));
+        assert_eq!(store.unsynced().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn clear_projects_empties_the_cache() {
+        let store = Store::open(&db_path("clear")).unwrap();
+        store.save_projects(&sample()).unwrap();
+        store.clear_projects().unwrap();
+        assert_eq!(store.projects().unwrap(), vec![]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_database_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = db_path("mode");
+        Store::open(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }
