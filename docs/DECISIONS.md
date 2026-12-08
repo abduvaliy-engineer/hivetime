@@ -22,6 +22,10 @@
 - Q20: Activity via `/dev/input` (user in `input` group), counts only. Idle via Wayland idle protocol. Screenshots via `grim`.
 - Q21: Docker compose on `dev-acad-kr-s1` as `academy` (not `hbai-academy`), bound to tailnet IP `100.100.2.30:8300`. Screenshots in a volume, paths in DB.
 - Q22: Name is hivetime.
+- Q24: Members may edit their own time, but only with a reason, like Hubstaff (details in Open).
+- Q25: Tokens do not expire. Offboarding = remove the user, which kills their token at once (token lookup joins users; already true in PR #2).
+- Q25b: Invite-only. No open sign-up (details in Open).
+- Design: HumbleBee AI website colors and fonts, see docs/DESIGN.md.
 
 ## Spike results
 - egui 0.33 (glow) on Hyprland: 29 MB RssAnon, 72 MB PSS, 125 MB RSS (RSS is mostly shared Mesa/GL libs). Release binary 16 MB.
