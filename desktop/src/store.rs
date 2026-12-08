@@ -152,6 +152,31 @@ impl Store {
         Ok(())
     }
 
+    /// The Unix second the local day of `now` began, as the system clock's timezone says.
+    pub fn local_midnight(&self, now: i64) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT CAST(strftime('%s', ?1, 'unixepoch', 'localtime', 'start of day', 'utc') AS INTEGER)",
+            [now],
+            |row| row.get(0),
+        )
+    }
+
+    /// Seconds tracked today per task by the current account, the running entry counted up to `now`.
+    pub fn today_by_task(&self, now: i64) -> rusqlite::Result<std::collections::HashMap<i64, i64>> {
+        let midnight = self.local_midnight(now)?;
+        self.conn
+            .prepare(
+                "SELECT task_id, SUM(MIN(COALESCE(stopped_at, ?2), ?2) - MAX(started_at, ?1))
+                 FROM time_entries
+                 WHERE COALESCE(stopped_at, ?2) > ?1 AND (account IS NULL OR account = ?3)
+                 GROUP BY task_id",
+            )?
+            .query_map((midnight, now, &self.account), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect()
+    }
+
     /// Replaces the cached projects and tasks with what the server sent.
     pub fn save_projects(&self, projects: &[Project]) -> rusqlite::Result<()> {
         let json = serde_json::to_string(projects)
@@ -311,13 +336,13 @@ mod tests {
                         id: 11,
                         name: "Design".into(),
                         archived: false,
-                ..Default::default()
+                        ..Default::default()
                     },
                     Task {
                         id: 12,
                         name: "Old banner".into(),
                         archived: true,
-                ..Default::default()
+                        ..Default::default()
                     },
                 ],
             },
@@ -771,6 +796,9 @@ mod tests {
         let midnight = store.local_midnight(1_796_740_000).unwrap();
         store.start(11, midnight - 600).unwrap();
         store.stop(midnight + 900).unwrap();
-        assert_eq!(store.today_by_task(midnight + 1_000).unwrap().get(&11), Some(&900));
+        assert_eq!(
+            store.today_by_task(midnight + 1_000).unwrap().get(&11),
+            Some(&900)
+        );
     }
 }

@@ -115,6 +115,11 @@ class Task(Base):
     project: Mapped[Project] = relationship(back_populates="tasks")
     name: Mapped[str]
     archived: Mapped[bool] = mapped_column(default=False)
+    description: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(
+        UtcDateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC)
+    )
 
 
 class TimeEntry(Base):

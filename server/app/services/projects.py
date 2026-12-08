@@ -1,6 +1,7 @@
 """Projects and tasks of an organization."""
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -127,7 +128,14 @@ def edit_project(session: Session, organization_id: int, project_id: int, change
     return project
 
 
-def create_task(session: Session, organization_id: int, project_id: int, name: str) -> Task:
+def create_task(
+    session: Session,
+    organization_id: int,
+    project_id: int,
+    name: str,
+    description: str | None = None,
+    open_only: bool = False,
+) -> Task:
     """Add a task to a project.
 
     Args:
@@ -135,14 +143,20 @@ def create_task(session: Session, organization_id: int, project_id: int, name: s
         organization_id: Organization the project must belong to.
         project_id: Id of the project.
         name: Name of the task.
+        description: Optional longer text.
+        open_only: Refuse an archived project, as for a Member.
 
     Returns:
         The new task.
 
     Raises:
-        ProjectNotFound: If the id is unknown or belongs to another organization.
+        ProjectNotFound: If the id is unknown, belongs to another organization, or is archived while open_only.
     """
-    task = Task(project_id=_project(session, organization_id, project_id).id, name=name)
+    project = _project(session, organization_id, project_id)
+    if open_only and project.archived:
+        raise ProjectNotFound(project_id)
+    now = datetime.now(UTC)
+    task = Task(project_id=project.id, name=name, description=description or None, created_at=now, updated_at=now)
     session.add(task)
     session.commit()
     return task

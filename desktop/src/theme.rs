@@ -76,6 +76,19 @@ pub fn visuals() -> egui::Visuals {
     visuals
 }
 
+/// Honey outline around a focused text field; egui draws it with `selection.stroke`, which is dark here.
+pub fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
+    if response.has_focus() {
+        let stroke = Stroke::new(2.0_f32, PRIMARY);
+        ui.painter().rect_stroke(
+            response.rect,
+            CornerRadius::same(8),
+            stroke,
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
 /// The hivetime logo as the window icon.
 pub fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo-256.png"))
