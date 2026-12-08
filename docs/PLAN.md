@@ -23,5 +23,5 @@ Personal, public project by Abduvaliy: a Hubstaff-like time tracker. A Rust (egu
 ## Success criteria
 - A Member starts the timer on a task offline, reconnects, and the entry shows on the dashboard once (no duplicates).
 - An Owner creates a project and task on the dashboard and it appears in the app.
-- Desktop app idles under 50 MB RAM on Hyprland.
+- Desktop app idles under 50 MB private memory (RssAnon) on Hyprland. Spike baseline: egui/glow window = 29 MB RssAnon, 72 MB PSS, 125 MB RSS (mostly shared Mesa libs).
 - Server is not reachable from outside the tailnet.

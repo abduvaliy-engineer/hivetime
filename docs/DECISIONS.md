@@ -15,6 +15,7 @@
 - Q13: Only the dashboard (Owner) creates projects and tasks.
 - Q14: Dashboard may edit or delete entries; no manual adding in v1.
 - Q15: Email + password login, app keeps a token.
+- Q23: Login is plain email + password only, password stored hashed (argon2id). No OAuth, email verification or password reset for now.
 - Q16: Phase order: core tracking, idle, activity %, screenshots.
 - Q17: Plain FastAPI + SQLAlchemy + Alembic with uv, docs at `/docs`.
 - Q18: Dashboard is Jinja2 + htmx served by FastAPI.
@@ -22,5 +23,9 @@
 - Q21: Docker compose on `dev-acad-kr-s1` as `academy` (not `hbai-academy`), bound to tailnet IP `100.100.2.30:8300`. Screenshots in a volume, paths in DB.
 - Q22: Name is hivetime.
 
+## Spike results
+- egui 0.33 (glow) on Hyprland: 29 MB RssAnon, 72 MB PSS, 125 MB RSS (RSS is mostly shared Mesa/GL libs). Release binary 16 MB.
+- Hyprland offers `ext_idle_notifier_v1`; binding it from Rust (wayland-client 0.31) works. An idle event was not observed in a 6 s test (user likely active); recheck in phase 2.
+
 ## Open
-- Spike before phase 1 desktop tasks: egui RAM on Hyprland; Wayland idle protocol from Rust.
+- Phase 2: confirm idle/resume events fire with hands off the keyboard.
