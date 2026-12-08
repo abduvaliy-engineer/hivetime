@@ -5,6 +5,7 @@ description = "hivetime API and dashboard server"
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "argon2-cffi>=25.1.0",
     "fastapi>=0.165.2",
     "sqlalchemy>=2",
     "uvicorn>=0.56.0",

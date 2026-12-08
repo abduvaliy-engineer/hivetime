@@ -1,0 +1,140 @@
+"""Accounts: registration, login tokens and organization members."""
+
+import hashlib
+import secrets
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.models import Organization, Role, Token, User
+
+# PasswordHasher hashes with argon2id by default.
+_hasher = PasswordHasher()
+# Verified when the email is unknown, so login takes as long as it does for a wrong password.
+_UNKNOWN_USER_HASH = _hasher.hash(secrets.token_urlsafe())
+
+
+class EmailTaken(Exception):
+    """The email already belongs to a user."""
+
+
+class InvalidCredentials(Exception):
+    """The email and password do not match a user."""
+
+
+def _hash_token(token: str) -> str:
+    """Hash a login token for storage and lookup.
+
+    Args:
+        token: The token as the client holds it.
+
+    Returns:
+        The hex SHA-256 digest, enough for a 256-bit random token.
+    """
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _add_user(session: Session, email: str, password: str, role: Role, organization: Organization) -> User:
+    """Store a new user with a hashed password.
+
+    Args:
+        session: Database session.
+        email: Login email, already normalized.
+        password: Plain password, hashed here and never stored.
+        role: Role inside the organization.
+        organization: Organization the user joins.
+
+    Returns:
+        The stored user.
+
+    Raises:
+        EmailTaken: If the email already belongs to a user.
+    """
+    user = User(email=email, password_hash=_hasher.hash(password), role=role, organization=organization)
+    session.add(user)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise EmailTaken(email) from None
+    return user
+
+
+def register(session: Session, email: str, password: str, organization_name: str) -> User:
+    """Create an organization and its Owner.
+
+    Args:
+        session: Database session.
+        email: Login email of the Owner, already normalized.
+        password: Plain password of the Owner.
+        organization_name: Name of the new organization.
+
+    Returns:
+        The Owner of the new organization.
+
+    Raises:
+        EmailTaken: If the email already belongs to a user.
+    """
+    return _add_user(session, email, password, Role.OWNER, Organization(name=organization_name))
+
+
+def add_member(session: Session, owner: User, email: str, password: str) -> User:
+    """Add a Member to the organization of an Owner.
+
+    Args:
+        session: Database session.
+        owner: The Owner adding the Member.
+        email: Login email of the Member, already normalized.
+        password: Plain first password of the Member.
+
+    Returns:
+        The new Member.
+
+    Raises:
+        EmailTaken: If the email already belongs to a user.
+    """
+    return _add_user(session, email, password, Role.MEMBER, owner.organization)
+
+
+def login(session: Session, email: str, password: str) -> str:
+    """Check an email and password and issue a login token.
+
+    Args:
+        session: Database session.
+        email: Login email, already normalized.
+        password: Plain password to check.
+
+    Returns:
+        A new token. Only its hash is stored, so it cannot be shown again.
+
+    Raises:
+        InvalidCredentials: If the email is unknown or the password is wrong.
+    """
+    user = session.scalar(select(User).where(User.email == email))
+    try:
+        _hasher.verify(user.password_hash if user else _UNKNOWN_USER_HASH, password)
+    except VerifyMismatchError:
+        user = None
+    if user is None:
+        raise InvalidCredentials
+    token = secrets.token_urlsafe(32)
+    # shortcut: tokens never expire and cannot be revoked, add expiry (created_at is stored) and logout before the server leaves the tailnet.
+    session.add(Token(token_hash=_hash_token(token), user=user))
+    session.commit()
+    return token
+
+
+def user_for_token(session: Session, token: str) -> User | None:
+    """Find the user a login token belongs to.
+
+    Args:
+        session: Database session.
+        token: The token as the client sent it.
+
+    Returns:
+        The user, or None if the token is unknown.
+    """
+    return session.scalar(select(User).join(Token).where(Token.token_hash == _hash_token(token)))
