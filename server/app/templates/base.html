@@ -73,6 +73,7 @@
   <strong class="brand"><img src="/static/logo-64.png" alt="" width="28" height="28"><span>hive<b>time</b></span></strong>
   {% if user %}
   <nav>
+    <a href="/dashboard" hx-boost="false">Dashboard</a>
     <a href="/">Hours</a>
     {% if user.role == "owner" %}<a href="/projects">Projects</a>{% endif %}
   </nav>

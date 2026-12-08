@@ -2,7 +2,10 @@ name: hivetime
 
 services:
   server:
-    build: .
+    build:
+      context: .
+      additional_contexts:
+        webapp: ../web
     restart: unless-stopped
     environment:
       DATABASE_URL: sqlite:////data/hivetime.db

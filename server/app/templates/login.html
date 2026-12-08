@@ -2,7 +2,8 @@
 {% block content %}
 <div class="card login">
 <h1>Log in</h1>
-<form method="post" action="/login">
+{# Not boosted: the Dashboard it lands on is the React app, whose script must run on a full load. #}
+<form method="post" action="/login" hx-boost="false">
   <label>Email <input type="email" name="email" required autofocus autocomplete="username"></label>
   <label>Password <input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
   <button class="primary">Log in</button>
