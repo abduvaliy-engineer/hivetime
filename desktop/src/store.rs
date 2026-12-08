@@ -1,6 +1,10 @@
 //! Local SQLite store: the cached projects and the time entries the timer records.
 
+use std::fs;
 use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension};
+use uuid::Uuid;
 
 use crate::api::Project;
 
@@ -22,48 +26,120 @@ pub struct Entry {
     pub stopped_at: Option<i64>,
 }
 
-pub struct Store;
+pub struct Store {
+    conn: Connection,
+}
 
 /// Where the database lives, `~/.local/share/hivetime/hivetime.db` on Linux.
 pub fn path() -> PathBuf {
-    unimplemented!()
+    dirs::data_dir()
+        .unwrap_or_default()
+        .join("hivetime")
+        .join("hivetime.db")
 }
 
 impl Store {
     /// Opens the database at `path`, creating the file, its directory and the tables when missing.
-    pub fn open(_path: &Path) -> rusqlite::Result<Self> {
-        unimplemented!()
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        if let Some(dir) = path.parent() {
+            // A directory that cannot be made shows up as the open error on the next line.
+            let _ = fs::create_dir_all(dir);
+        }
+        let conn = Connection::open(path)?;
+        // shortcut: the projects are kept as the server's JSON in one row, use tables once a query has to join them.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS projects_cache (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 json TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS time_entries (
+                 client_id TEXT PRIMARY KEY,
+                 task_id INTEGER NOT NULL,
+                 started_at INTEGER NOT NULL,
+                 stopped_at INTEGER
+             );",
+        )?;
+        Ok(Self { conn })
     }
 
     /// Replaces the cached projects and tasks with what the server sent.
-    pub fn save_projects(&self, _projects: &[Project]) -> rusqlite::Result<()> {
-        unimplemented!()
+    pub fn save_projects(&self, projects: &[Project]) -> rusqlite::Result<()> {
+        let json = serde_json::to_string(projects)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO projects_cache (id, json) VALUES (1, ?1)",
+            [json],
+        )?;
+        Ok(())
     }
 
     /// The projects and tasks as the server last sent them.
     pub fn projects(&self) -> rusqlite::Result<Vec<Project>> {
-        unimplemented!()
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT json FROM projects_cache", [], |row| row.get(0))
+            .optional()?;
+        // A cache written by another version of the app counts as empty until the server is asked again.
+        Ok(json
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default())
     }
 
     /// Starts a time entry on the task under a new client id, stopping a running one first.
-    pub fn start(&self, _task_id: i64, _now: i64) -> rusqlite::Result<Running> {
-        unimplemented!()
+    pub fn start(&self, task_id: i64, now: i64) -> rusqlite::Result<Running> {
+        self.stop(now)?;
+        self.conn.execute(
+            "INSERT INTO time_entries (client_id, task_id, started_at) VALUES (?1, ?2, ?3)",
+            (Uuid::new_v4().to_string(), task_id, now),
+        )?;
+        Ok(Running {
+            task_id,
+            started_at: now,
+        })
     }
 
     /// Stops the running time entry, if there is one.
-    pub fn stop(&self, _now: i64) -> rusqlite::Result<()> {
-        unimplemented!()
+    pub fn stop(&self, now: i64) -> rusqlite::Result<()> {
+        // The server refuses an entry that does not stop after it starts.
+        self.conn.execute(
+            "UPDATE time_entries SET stopped_at = max(?1, started_at + 1) WHERE stopped_at IS NULL",
+            [now],
+        )?;
+        Ok(())
     }
 
     /// The time entry that was started and not stopped yet.
     pub fn running(&self) -> rusqlite::Result<Option<Running>> {
-        unimplemented!()
+        self.conn
+            .query_row(
+                "SELECT task_id, started_at FROM time_entries WHERE stopped_at IS NULL",
+                [],
+                |row| {
+                    Ok(Running {
+                        task_id: row.get(0)?,
+                        started_at: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
     }
 
     /// Every time entry, oldest first.
     #[cfg(test)]
     pub fn entries(&self) -> rusqlite::Result<Vec<Entry>> {
-        unimplemented!()
+        self.conn
+            .prepare(
+                "SELECT client_id, task_id, started_at, stopped_at FROM time_entries ORDER BY started_at",
+            )?
+            .query_map([], |row| {
+                Ok(Entry {
+                    client_id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    started_at: row.get(2)?,
+                    stopped_at: row.get(3)?,
+                })
+            })?
+            .collect()
     }
 }
 

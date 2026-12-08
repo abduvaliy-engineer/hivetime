@@ -1,4 +1,4 @@
-//! hivetime desktop app: log in to the server and keep the token.
+//! hivetime desktop app: log in to the server, pick a task and track time on it.
 
 mod api;
 mod config;
@@ -7,11 +7,12 @@ mod store;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use api::{ApiError, Project, User};
 use config::Config;
 use eframe::egui;
-use store::Running;
+use store::{Running, Store};
 
 /// What a background API call sends back to the window.
 enum Reply {
@@ -23,18 +24,21 @@ enum Reply {
 struct App {
     config: Config,
     config_path: PathBuf,
+    store: Store,
     email: String,
     password: String,
     message: String,
     user: Option<User>,
     projects: Vec<Project>,
+    project: Option<i64>,
     task: Option<i64>,
     running: Option<Running>,
     pending: Option<Receiver<Reply>>,
 }
 
 impl App {
-    fn new(config_path: PathBuf, _store_path: PathBuf) -> rusqlite::Result<Self> {
+    fn new(config_path: PathBuf, store_path: PathBuf) -> rusqlite::Result<Self> {
+        let store = Store::open(&store_path)?;
         Ok(Self {
             config: Config::load(&config_path),
             config_path,
@@ -42,26 +46,42 @@ impl App {
             password: String::new(),
             message: String::new(),
             user: None,
-            projects: Vec::new(),
+            projects: store.projects()?,
+            project: None,
             task: None,
-            running: None,
+            // shortcut: an entry left running by a crash goes on and counts the time the app was down, end it at a last-seen time once idle detection (phase 2) records one.
+            running: store.running()?,
+            store,
             pending: None,
         })
     }
 
     /// Starts a time entry on the picked task.
-    fn start_timer(&mut self, _now: i64) {
-        unimplemented!()
+    fn start_timer(&mut self, now: i64) {
+        let Some(task_id) = self.task else {
+            return;
+        };
+        match self.store.start(task_id, now) {
+            Ok(running) => self.running = Some(running),
+            Err(e) => self.message = format!("Could not save the time entry: {e}"),
+        }
     }
 
     /// Stops the running time entry.
-    fn stop_timer(&mut self, _now: i64) {
-        unimplemented!()
+    fn stop_timer(&mut self, now: i64) {
+        match self.store.stop(now) {
+            Ok(()) => self.running = None,
+            Err(e) => self.message = format!("Could not save the time entry: {e}"),
+        }
     }
 
     /// Project and task name of a task, for the running timer.
-    fn task_label(&self, _task_id: i64) -> String {
-        unimplemented!()
+    fn task_label(&self, task_id: i64) -> String {
+        let label = self.projects.iter().find_map(|project| {
+            let task = project.tasks.iter().find(|task| task.id == task_id)?;
+            Some(format!("{} / {}", project.name, task.name))
+        });
+        label.unwrap_or_else(|| format!("Task {task_id}"))
     }
 
     /// Runs a blocking API call off the UI thread so the window stays responsive.
@@ -87,14 +107,25 @@ impl App {
 
     /// Asks the server who the stored token belongs to.
     fn check_token(&mut self, ctx: &egui::Context) {
+        self.request_as_user(ctx, |url, token| Reply::Me(api::me(url, token)));
+    }
+
+    /// Runs an API call that needs the stored token.
+    fn request_as_user(
+        &mut self,
+        ctx: &egui::Context,
+        call: impl FnOnce(&str, &str) -> Reply + Send + 'static,
+    ) {
         let url = self.config.server_url.clone();
         let Some(token) = self.config.token.clone() else {
             return;
         };
-        self.request(ctx, move || Reply::Me(api::me(&url, &token)));
+        self.request(ctx, move || call(&url, &token));
     }
 
     fn log_out(&mut self) {
+        // The time tracked so far belongs to the user who is leaving.
+        self.stop_timer(now());
         self.config.token = None;
         self.user = None;
         self.save();
@@ -117,16 +148,25 @@ impl App {
             Reply::Login(Err(ApiError::Unauthorized)) => {
                 self.message = "Invalid email or password".into()
             }
-            Reply::Me(Ok(user)) => self.user = Some(user),
-            Reply::Projects(_) => unimplemented!(),
-            Reply::Me(Err(ApiError::Unauthorized)) => {
+            Reply::Me(Ok(user)) => {
+                self.user = Some(user);
+                self.request_as_user(ctx, |url, token| Reply::Projects(api::projects(url, token)));
+            }
+            Reply::Projects(Ok(projects)) => {
+                if let Err(e) = self.store.save_projects(&projects) {
+                    self.message = format!("Could not save the projects: {e}");
+                }
+                self.projects = projects;
+            }
+            Reply::Me(Err(ApiError::Unauthorized))
+            | Reply::Projects(Err(ApiError::Unauthorized)) => {
                 self.log_out();
                 self.message = "The server no longer accepts this login, log in again".into();
             }
             // The token is kept when the server is unreachable, the app must keep working offline.
-            Reply::Login(Err(ApiError::Other(e))) | Reply::Me(Err(ApiError::Other(e))) => {
-                self.message = e
-            }
+            Reply::Login(Err(ApiError::Other(e)))
+            | Reply::Me(Err(ApiError::Other(e)))
+            | Reply::Projects(Err(ApiError::Other(e))) => self.message = e,
         }
     }
 
@@ -167,6 +207,45 @@ impl App {
         if ui.button("Log out").clicked() {
             self.log_out();
         }
+        ui.separator();
+        self.timer(ui);
+    }
+
+    /// The running time entry with Stop, or the project and task to pick with Start.
+    fn timer(&mut self, ui: &mut egui::Ui) {
+        if let Some(running) = &self.running {
+            ui.label(self.task_label(running.task_id));
+            ui.heading(clock(now() - running.started_at));
+            // The clock on screen moves once a second.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            if ui.button("Stop").clicked() {
+                self.stop_timer(now());
+            }
+            return;
+        }
+        // Rows instead of drop-downs: the list of an egui drop-down takes no keyboard focus.
+        ui.label("Project");
+        ui.horizontal_wrapped(|ui| {
+            for project in self.projects.iter().filter(|project| !project.archived) {
+                let pick = ui.selectable_value(&mut self.project, Some(project.id), &project.name);
+                if pick.changed() {
+                    self.task = None;
+                }
+            }
+        });
+        ui.label("Task");
+        ui.horizontal_wrapped(|ui| {
+            let picked = self.projects.iter().find(|p| Some(p.id) == self.project);
+            for task in picked.iter().flat_map(|project| &project.tasks) {
+                if !task.archived {
+                    ui.selectable_value(&mut self.task, Some(task.id), &task.name);
+                }
+            }
+        });
+        let start = ui.add_enabled(self.task.is_some(), egui::Button::new("Start"));
+        if start.clicked() {
+            self.start_timer(now());
+        }
     }
 }
 
@@ -191,11 +270,28 @@ impl eframe::App for App {
             ui.colored_label(ui.visuals().warn_fg_color, &self.message);
         });
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // A closed app tracks nothing, so the time entry ends here.
+        self.stop_timer(now());
+    }
 }
 
 /// Tracked seconds as `HH:MM:SS`.
-fn clock(_seconds: i64) -> String {
-    unimplemented!()
+fn clock(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+/// The system time in Unix seconds, the form time entries are stored in.
+fn now() -> i64 {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
+    since_epoch.map_or(0, |since_epoch| since_epoch.as_secs() as i64)
 }
 
 fn main() -> eframe::Result {

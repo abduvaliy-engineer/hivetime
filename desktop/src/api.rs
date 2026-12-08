@@ -69,18 +69,22 @@ pub fn login(server_url: &str, email: &str, password: &str) -> Result<String, Ap
 
 /// Asks the server who owns the token.
 pub fn me(server_url: &str, token: &str) -> Result<User, ApiError> {
-    let request = agent().get(url(server_url, "/api/auth/me"));
+    get(server_url, "/api/auth/me", token)
+}
+
+/// Lists the projects and tasks of the user's organization, archived ones included.
+pub fn projects(server_url: &str, token: &str) -> Result<Vec<Project>, ApiError> {
+    get(server_url, "/api/projects", token)
+}
+
+fn get<T: DeserializeOwned>(server_url: &str, path: &str, token: &str) -> Result<T, ApiError> {
+    let request = agent().get(url(server_url, path));
     read(
         server_url,
         request
             .header("Authorization", format!("Bearer {token}"))
             .call(),
     )
-}
-
-/// Lists the projects and tasks of the user's organization, archived ones included.
-pub fn projects(_server_url: &str, _token: &str) -> Result<Vec<Project>, ApiError> {
-    unimplemented!()
 }
 
 fn agent() -> ureq::Agent {
