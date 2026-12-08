@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use ureq::http;
 
 // Long enough for a slow tailnet link, short enough that the login screen does not look hung.
@@ -30,6 +30,23 @@ pub struct User {
     pub organization: Organization,
 }
 
+/// A task as `GET /api/projects` shows it inside its project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: i64,
+    pub name: String,
+    pub archived: bool,
+}
+
+/// A project with its tasks as `GET /api/projects` shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: i64,
+    pub name: String,
+    pub archived: bool,
+    pub tasks: Vec<Task>,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
     /// The server refused the password or the token.
@@ -52,7 +69,16 @@ pub fn login(server_url: &str, email: &str, password: &str) -> Result<String, Ap
 
 /// Asks the server who owns the token.
 pub fn me(server_url: &str, token: &str) -> Result<User, ApiError> {
-    let request = agent().get(url(server_url, "/api/auth/me"));
+    get(server_url, "/api/auth/me", token)
+}
+
+/// Lists the projects and tasks of the user's organization, archived ones included.
+pub fn projects(server_url: &str, token: &str) -> Result<Vec<Project>, ApiError> {
+    get(server_url, "/api/projects", token)
+}
+
+fn get<T: DeserializeOwned>(server_url: &str, path: &str, token: &str) -> Result<T, ApiError> {
+    let request = agent().get(url(server_url, path));
     read(
         server_url,
         request
@@ -100,6 +126,12 @@ mod tests {
     use super::*;
 
     const USER: &str = r#"{"id": 1, "email": "owner@example.com", "role": "owner", "organization": {"id": 1, "name": "Hive"}}"#;
+
+    const PROJECTS: &str = r#"[
+        {"id": 1, "name": "Website", "archived": false, "tasks": [
+            {"id": 11, "project_id": 1, "name": "Design", "archived": false},
+            {"id": 12, "project_id": 1, "name": "Old banner", "archived": true}]},
+        {"id": 2, "name": "Retired", "archived": true, "tasks": []}]"#;
 
     /// Answers one request with a canned response and hands back the request text.
     fn fake_server(status: &str, body: &str) -> (String, JoinHandle<String>) {
@@ -259,6 +291,70 @@ mod tests {
     fn me_reports_an_unreachable_server() {
         assert!(matches!(
             me(&dead_url(), "tok-123"),
+            Err(ApiError::Other(_))
+        ));
+    }
+
+    #[test]
+    fn projects_returns_the_projects_with_their_tasks() {
+        let (url, _server) = fake_server("200 OK", PROJECTS);
+        assert_eq!(
+            projects(&url, "tok-123").unwrap(),
+            vec![
+                Project {
+                    id: 1,
+                    name: "Website".into(),
+                    archived: false,
+                    tasks: vec![
+                        Task {
+                            id: 11,
+                            name: "Design".into(),
+                            archived: false
+                        },
+                        Task {
+                            id: 12,
+                            name: "Old banner".into(),
+                            archived: true
+                        },
+                    ],
+                },
+                Project {
+                    id: 2,
+                    name: "Retired".into(),
+                    archived: true,
+                    tasks: vec![]
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn projects_sends_the_token_as_bearer() {
+        let (url, server) = fake_server("200 OK", "[]");
+        assert_eq!(projects(&url, "tok-123"), Ok(vec![]));
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("GET /api/projects HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("\r\nauthorization: bearer tok-123\r\n"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn projects_with_a_rejected_token_is_unauthorized() {
+        let (url, _server) = fake_server("401 Unauthorized", r#"{"detail": "Not authenticated"}"#);
+        assert_eq!(projects(&url, "tok-123"), Err(ApiError::Unauthorized));
+    }
+
+    #[test]
+    fn projects_reports_an_unreachable_server() {
+        assert!(matches!(
+            projects(&dead_url(), "tok-123"),
             Err(ApiError::Other(_))
         ));
     }

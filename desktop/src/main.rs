@@ -1,43 +1,87 @@
-//! hivetime desktop app: log in to the server and keep the token.
+//! hivetime desktop app: log in to the server, pick a task and track time on it.
 
 mod api;
 mod config;
+mod store;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use api::{ApiError, User};
+use api::{ApiError, Project, User};
 use config::Config;
 use eframe::egui;
+use store::{Running, Store};
 
 /// What a background API call sends back to the window.
 enum Reply {
     Login(Result<String, ApiError>),
     Me(Result<User, ApiError>),
+    Projects(Result<Vec<Project>, ApiError>),
 }
 
 struct App {
     config: Config,
     config_path: PathBuf,
+    store: Store,
     email: String,
     password: String,
     message: String,
     user: Option<User>,
+    projects: Vec<Project>,
+    project: Option<i64>,
+    task: Option<i64>,
+    running: Option<Running>,
     pending: Option<Receiver<Reply>>,
 }
 
 impl App {
-    fn new(config_path: PathBuf) -> Self {
-        Self {
+    fn new(config_path: PathBuf, store_path: PathBuf) -> rusqlite::Result<Self> {
+        let store = Store::open(&store_path)?;
+        Ok(Self {
             config: Config::load(&config_path),
             config_path,
             email: String::new(),
             password: String::new(),
             message: String::new(),
             user: None,
+            projects: store.projects()?,
+            project: None,
+            task: None,
+            // shortcut: an entry left running by a crash goes on and counts the time the app was down, end it at a last-seen time once idle detection (phase 2) records one.
+            running: store.running()?,
+            store,
             pending: None,
+        })
+    }
+
+    /// Starts a time entry on the picked task.
+    fn start_timer(&mut self, now: i64) {
+        let Some(task_id) = self.task else {
+            return;
+        };
+        match self.store.start(task_id, now) {
+            Ok(running) => self.running = Some(running),
+            Err(e) => self.message = format!("Could not save the time entry: {e}"),
         }
+    }
+
+    /// Stops the running time entry.
+    fn stop_timer(&mut self, now: i64) {
+        match self.store.stop(now) {
+            Ok(()) => self.running = None,
+            Err(e) => self.message = format!("Could not save the time entry: {e}"),
+        }
+    }
+
+    /// Project and task name of a task, for the running timer.
+    fn task_label(&self, task_id: i64) -> String {
+        let label = self.projects.iter().find_map(|project| {
+            let task = project.tasks.iter().find(|task| task.id == task_id)?;
+            Some(format!("{} / {}", project.name, task.name))
+        });
+        label.unwrap_or_else(|| format!("Task {task_id}"))
     }
 
     /// Runs a blocking API call off the UI thread so the window stays responsive.
@@ -63,14 +107,25 @@ impl App {
 
     /// Asks the server who the stored token belongs to.
     fn check_token(&mut self, ctx: &egui::Context) {
+        self.request_as_user(ctx, |url, token| Reply::Me(api::me(url, token)));
+    }
+
+    /// Runs an API call that needs the stored token.
+    fn request_as_user(
+        &mut self,
+        ctx: &egui::Context,
+        call: impl FnOnce(&str, &str) -> Reply + Send + 'static,
+    ) {
         let url = self.config.server_url.clone();
         let Some(token) = self.config.token.clone() else {
             return;
         };
-        self.request(ctx, move || Reply::Me(api::me(&url, &token)));
+        self.request(ctx, move || call(&url, &token));
     }
 
     fn log_out(&mut self) {
+        // The time tracked so far belongs to the user who is leaving.
+        self.stop_timer(now());
         self.config.token = None;
         self.user = None;
         self.save();
@@ -93,15 +148,25 @@ impl App {
             Reply::Login(Err(ApiError::Unauthorized)) => {
                 self.message = "Invalid email or password".into()
             }
-            Reply::Me(Ok(user)) => self.user = Some(user),
-            Reply::Me(Err(ApiError::Unauthorized)) => {
+            Reply::Me(Ok(user)) => {
+                self.user = Some(user);
+                self.request_as_user(ctx, |url, token| Reply::Projects(api::projects(url, token)));
+            }
+            Reply::Projects(Ok(projects)) => {
+                if let Err(e) = self.store.save_projects(&projects) {
+                    self.message = format!("Could not save the projects: {e}");
+                }
+                self.projects = projects;
+            }
+            Reply::Me(Err(ApiError::Unauthorized))
+            | Reply::Projects(Err(ApiError::Unauthorized)) => {
                 self.log_out();
                 self.message = "The server no longer accepts this login, log in again".into();
             }
             // The token is kept when the server is unreachable, the app must keep working offline.
-            Reply::Login(Err(ApiError::Other(e))) | Reply::Me(Err(ApiError::Other(e))) => {
-                self.message = e
-            }
+            Reply::Login(Err(ApiError::Other(e)))
+            | Reply::Me(Err(ApiError::Other(e)))
+            | Reply::Projects(Err(ApiError::Other(e))) => self.message = e,
         }
     }
 
@@ -142,6 +207,45 @@ impl App {
         if ui.button("Log out").clicked() {
             self.log_out();
         }
+        ui.separator();
+        self.timer(ui);
+    }
+
+    /// The running time entry with Stop, or the project and task to pick with Start.
+    fn timer(&mut self, ui: &mut egui::Ui) {
+        if let Some(running) = &self.running {
+            ui.label(self.task_label(running.task_id));
+            ui.heading(clock(now() - running.started_at));
+            // The clock on screen moves once a second.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            if ui.button("Stop").clicked() {
+                self.stop_timer(now());
+            }
+            return;
+        }
+        // Rows instead of drop-downs: the list of an egui drop-down takes no keyboard focus.
+        ui.label("Project");
+        ui.horizontal_wrapped(|ui| {
+            for project in self.projects.iter().filter(|project| !project.archived) {
+                let pick = ui.selectable_value(&mut self.project, Some(project.id), &project.name);
+                if pick.changed() {
+                    self.task = None;
+                }
+            }
+        });
+        ui.label("Task");
+        ui.horizontal_wrapped(|ui| {
+            let picked = self.projects.iter().find(|p| Some(p.id) == self.project);
+            for task in picked.iter().flat_map(|project| &project.tasks) {
+                if !task.archived {
+                    ui.selectable_value(&mut self.task, Some(task.id), &task.name);
+                }
+            }
+        });
+        let start = ui.add_enabled(self.task.is_some(), egui::Button::new("Start"));
+        if start.clicked() {
+            self.start_timer(now());
+        }
     }
 }
 
@@ -166,6 +270,28 @@ impl eframe::App for App {
             ui.colored_label(ui.visuals().warn_fg_color, &self.message);
         });
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // A closed app tracks nothing, so the time entry ends here.
+        self.stop_timer(now());
+    }
+}
+
+/// Tracked seconds as `HH:MM:SS`.
+fn clock(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+/// The system time in Unix seconds, the form time entries are stored in.
+fn now() -> i64 {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
+    since_epoch.map_or(0, |since_epoch| since_epoch.as_secs() as i64)
 }
 
 fn main() -> eframe::Result {
@@ -179,7 +305,7 @@ fn main() -> eframe::Result {
         "hivetime",
         options,
         Box::new(|cc| {
-            let mut app = App::new(config::path());
+            let mut app = App::new(config::path(), store::path())?;
             app.check_token(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
@@ -191,11 +317,14 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::api::{Organization, Role};
+    use crate::api::{Organization, Role, Task};
+    use crate::store::Store;
 
-    /// An app whose config file holds `token`, pointed at a server nothing listens on.
+    /// An app with no time entries whose config file holds `token`, pointed at a server nothing listens on.
     fn app(name: &str, token: Option<&str>) -> App {
         let dir = std::env::temp_dir().join(format!("hivetime-app-{}-{name}", std::process::id()));
+        // A leftover of an older run with the same process id would bring its time entries along.
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
         Config {
@@ -204,11 +333,211 @@ mod tests {
         }
         .save(&path)
         .unwrap();
-        App::new(path)
+        App::new(path, dir.join("hivetime.db")).unwrap()
+    }
+
+    fn db_path(app: &App) -> PathBuf {
+        app.config_path.with_file_name("hivetime.db")
+    }
+
+    /// What the app has written to disk.
+    fn stored(app: &App) -> Store {
+        Store::open(&db_path(app)).unwrap()
+    }
+
+    /// The app started again on the same files, without a clean exit before.
+    fn restarted(app: App) -> App {
+        let db = db_path(&app);
+        App::new(app.config_path, db).unwrap()
     }
 
     fn unreachable() -> ApiError {
         ApiError::Other("Could not reach the server".into())
+    }
+
+    fn user() -> User {
+        User {
+            email: "owner@example.com".into(),
+            role: Role::Owner,
+            organization: Organization {
+                name: "Hive".into(),
+            },
+        }
+    }
+
+    fn projects() -> Vec<Project> {
+        vec![Project {
+            id: 1,
+            name: "Website".into(),
+            archived: false,
+            tasks: vec![Task {
+                id: 11,
+                name: "Design".into(),
+                archived: false,
+            }],
+        }]
+    }
+
+    /// An app whose timer was started on task 11 at second 1000.
+    fn tracking(name: &str) -> App {
+        let mut app = app(name, Some("tok-123"));
+        app.task = Some(11);
+        app.start_timer(1000);
+        app
+    }
+
+    #[test]
+    fn a_known_token_asks_for_the_projects() {
+        let mut app = app("asks-projects", Some("tok-123"));
+        app.handle(&egui::Context::default(), Reply::Me(Ok(user())));
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
+    fn projects_from_the_server_are_offered() {
+        let mut app = app("offered", Some("tok-123"));
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        assert_eq!(app.projects, projects());
+    }
+
+    #[test]
+    fn projects_from_the_server_are_cached_on_disk() {
+        let mut app = app("cached", Some("tok-123"));
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        assert_eq!(stored(&app).projects().unwrap(), projects());
+    }
+
+    #[test]
+    fn cached_projects_are_offered_after_a_restart() {
+        let mut app = app("cache-restart", Some("tok-123"));
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        assert_eq!(restarted(app).projects, projects());
+    }
+
+    #[test]
+    fn cached_projects_stay_when_the_server_is_unreachable() {
+        let mut app = app("cache-offline", Some("tok-123"));
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        app.handle(
+            &egui::Context::default(),
+            Reply::Projects(Err(unreachable())),
+        );
+        assert_eq!(app.projects, projects());
+        assert_eq!(app.message, "Could not reach the server");
+        assert_eq!(app.config.token.as_deref(), Some("tok-123"));
+    }
+
+    #[test]
+    fn a_token_rejected_on_the_projects_call_is_forgotten_on_disk() {
+        let mut app = app("projects-rejected", Some("tok-123"));
+        app.handle(
+            &egui::Context::default(),
+            Reply::Projects(Err(ApiError::Unauthorized)),
+        );
+        assert_eq!(app.config.token, None);
+        assert_eq!(Config::load(&app.config_path).token, None);
+        assert!(!app.message.is_empty());
+    }
+
+    #[test]
+    fn start_saves_a_running_entry_on_the_picked_task() {
+        let app = tracking("start");
+        let running = Running {
+            task_id: 11,
+            started_at: 1000,
+        };
+        assert_eq!(app.running, Some(running.clone()));
+        assert_eq!(stored(&app).running().unwrap(), Some(running));
+    }
+
+    #[test]
+    fn start_without_a_picked_task_does_nothing() {
+        let mut app = app("start-no-task", Some("tok-123"));
+        app.start_timer(1000);
+        assert_eq!(app.running, None);
+        assert_eq!(stored(&app).entries().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn stop_saves_the_time_entry() {
+        let mut app = tracking("stop");
+        app.stop_timer(1060);
+        assert_eq!(app.running, None);
+        let entries = stored(&app).entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            (
+                entries[0].task_id,
+                entries[0].started_at,
+                entries[0].stopped_at
+            ),
+            (11, 1000, Some(1060))
+        );
+    }
+
+    #[test]
+    fn the_timer_works_with_no_network() {
+        let mut app = app("no-network", Some("tok-123"));
+        app.handle(&egui::Context::default(), Reply::Me(Err(unreachable())));
+        app.task = Some(11);
+        app.start_timer(1000);
+        app.stop_timer(1060);
+        assert_eq!(stored(&app).entries().unwrap()[0].stopped_at, Some(1060));
+        // Starting and stopping asks the server nothing.
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn an_entry_left_running_is_still_running_after_a_restart() {
+        let app = restarted(tracking("crash"));
+        assert_eq!(
+            app.running,
+            Some(Running {
+                task_id: 11,
+                started_at: 1000
+            })
+        );
+    }
+
+    #[test]
+    fn closing_the_app_stops_the_timer() {
+        let mut app = tracking("close");
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(app.running, None);
+        assert!(stored(&app).entries().unwrap()[0].stopped_at.is_some());
+    }
+
+    #[test]
+    fn log_out_stops_the_timer() {
+        let mut app = tracking("log-out");
+        app.log_out();
+        assert_eq!(app.running, None);
+        assert!(stored(&app).entries().unwrap()[0].stopped_at.is_some());
+    }
+
+    #[test]
+    fn a_task_is_labelled_with_its_project() {
+        let mut app = app("label", Some("tok-123"));
+        app.projects = projects();
+        assert_eq!(app.task_label(11), "Website / Design");
+    }
+
+    #[test]
+    fn a_task_missing_from_the_cache_is_labelled_by_its_id() {
+        let app = app("label-missing", Some("tok-123"));
+        assert_eq!(app.task_label(99), "Task 99");
+    }
+
+    #[test]
+    fn clock_shows_hours_minutes_and_seconds() {
+        assert_eq!(clock(0), "00:00:00");
+        assert_eq!(clock(3723), "01:02:03");
+        assert_eq!(clock(360_000), "100:00:00");
+    }
+
+    #[test]
+    fn clock_stays_at_zero_when_the_system_clock_was_set_back() {
+        assert_eq!(clock(-5), "00:00:00");
     }
 
     #[test]
@@ -262,15 +591,8 @@ mod tests {
     #[test]
     fn a_known_token_shows_the_user() {
         let mut app = app("known", Some("tok-123"));
-        let user = User {
-            email: "owner@example.com".into(),
-            role: Role::Owner,
-            organization: Organization {
-                name: "Hive".into(),
-            },
-        };
-        app.handle(&egui::Context::default(), Reply::Me(Ok(user.clone())));
-        assert_eq!(app.user, Some(user));
+        app.handle(&egui::Context::default(), Reply::Me(Ok(user())));
+        assert_eq!(app.user, Some(user()));
     }
 
     #[test]

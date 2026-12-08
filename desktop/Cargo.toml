@@ -8,7 +8,10 @@ publish = false
 [dependencies]
 dirs = "7"
 eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+# Bundled so the build needs no system SQLite, the same on Linux and Windows.
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # shortcut: http only because the server is reached over the tailnet, add the "rustls" feature when it gets https.
 ureq = { version = "3", default-features = false, features = ["json"] }
+uuid = { version = "1", features = ["v4"] }
