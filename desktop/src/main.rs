@@ -964,4 +964,11 @@ mod tests {
         assert_eq!((icon.width, icon.height), (256, 256));
         assert_eq!(icon.rgba.len(), 256 * 256 * 4);
     }
+
+    #[test]
+    fn swaps_never_wait_for_the_compositor() {
+        // With vsync on, eglSwapBuffers waited for a frame callback Hyprland did not send,
+        // so the window stopped answering pings and got the "not responding" dialog.
+        assert!(!native_options().vsync);
+    }
 }
