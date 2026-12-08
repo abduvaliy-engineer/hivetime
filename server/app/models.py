@@ -1,4 +1,4 @@
-"""ORM models for organizations, users, login tokens, projects, tasks and time entries."""
+"""ORM models for organizations, users, login tokens, projects, tasks, time entries and screenshots."""
 
 import enum
 import uuid
@@ -215,3 +215,18 @@ class TimeEntryChange(Base):
     new_stopped_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     reason: Mapped[str]
     changed_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class Screenshot(Base):
+    """One image of the screen per 10-minute block of a time entry (Q102). The file lives on disk, named by id."""
+
+    __tablename__ = "screenshots"
+    # The desktop app makes up client_id, so a repeated sync upload hits this constraint instead of duplicating it.
+    __table_args__ = (UniqueConstraint("user_id", "client_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[uuid.UUID]
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    entry_id: Mapped[int] = mapped_column(ForeignKey("time_entries.id"), index=True)
+    entry: Mapped[TimeEntry] = relationship()
+    taken_at: Mapped[datetime] = mapped_column(UtcDateTime, index=True)

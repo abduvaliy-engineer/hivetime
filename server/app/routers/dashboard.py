@@ -1,6 +1,6 @@
 """Dashboard pages: login, projects and tasks for an Owner, hours per member per day, edit and delete of time entries."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated
 from zoneinfo import ZoneInfo
@@ -14,9 +14,10 @@ from sqlalchemy.orm import Session
 from app.db import get_session
 from app.dependencies import dashboard_owner, dashboard_user
 from app.models import User
+from app.routers import screenshots as screenshot_api
 from app.routers.projects import Changes, NewName
 from app.routers.time_entries import BAD_TIMES, Reason
-from app.services import auth, dashboard, projects, time_entries
+from app.services import auth, dashboard, projects, screenshots, time_entries
 
 # Pages are for people. The OpenAPI spec stays the contract with the desktop app.
 router = APIRouter(include_in_schema=False)
@@ -24,6 +25,7 @@ templates = Jinja2Templates(directory=Path(__file__).parent.parent / "templates"
 templates.env.filters["hours"] = lambda seconds: f"{int(seconds) // 3600}:{int(seconds) % 3600 // 60:02d}"
 templates.env.filters["person"] = dashboard.label
 templates.env.filters["total"] = dashboard.total
+templates.env.filters["block_percent"] = dashboard.block_percent
 
 
 def viewer_timezone(tz: Annotated[str, Cookie()] = "UTC") -> ZoneInfo:
@@ -233,6 +235,85 @@ def delete_entry(
     except time_entries.TimeEntryNotFound:
         return _error(request, user, 404, "Time entry not found")
     return _week(start)
+
+
+@router.get("/screenshots")
+def screenshots_page(
+    request: Request,
+    day: date | None = None,
+    timezone: ZoneInfo = Depends(viewer_timezone),
+    user: User = Depends(dashboard_user),
+    session: Session = Depends(get_session),
+) -> Response:
+    """Show one day of screenshots with their time, person, task and activity %, each with a delete form.
+
+    Args:
+        request: The incoming request.
+        day: The day to show. Defaults to today in the viewer's timezone.
+        timezone: Timezone of the viewer.
+        user: The logged-in Owner (everyone's) or Member (their own).
+        session: Database session.
+
+    Returns:
+        The screenshots page.
+    """
+    shown = day or datetime.now(timezone).date()
+    start = datetime.combine(shown, time(), timezone)
+    context = {
+        "user": user,
+        "timezone": timezone,
+        "day": shown,
+        "previous": shown - timedelta(days=1),
+        "next": shown + timedelta(days=1),
+        "shots": screenshots.list_screenshots(session, user, start, start + timedelta(days=1)),
+    }
+    return templates.TemplateResponse(request, "screenshots.html", context)
+
+
+@router.get("/screenshots/{shot_id}/image")
+def screenshot_image(
+    shot_id: int, user: User = Depends(dashboard_user), session: Session = Depends(get_session)
+) -> Response:
+    """Send the JPEG of a screenshot the user can see.
+
+    Args:
+        shot_id: Id of the screenshot.
+        user: The logged-in Owner or Member.
+        session: Database session.
+
+    Returns:
+        The image, or 404.
+    """
+    return screenshot_api.screenshot_image(shot_id, user, session)
+
+
+@router.post("/screenshots/{shot_id}/delete")
+def delete_screenshot(
+    request: Request,
+    shot_id: int,
+    reason: Annotated[Reason, Form()],
+    day: date | None = None,
+    user: User = Depends(dashboard_user),
+    session: Session = Depends(get_session),
+) -> Response:
+    """Delete a screenshot the user can see; its block's time stops counting (Q104).
+
+    Args:
+        request: The incoming request.
+        shot_id: Id of the screenshot.
+        reason: Why, kept in the change history.
+        day: The day to go back to.
+        user: The logged-in Owner or Member.
+        session: Database session.
+
+    Returns:
+        A redirect to the screenshots page, or an error page with status 404.
+    """
+    try:
+        screenshots.delete_screenshot(session, user, shot_id, reason)
+    except screenshots.ScreenshotNotFound:
+        return _error(request, user, 404, "Screenshot not found")
+    return RedirectResponse(f"/screenshots?day={day}" if day else "/screenshots", 303)
 
 
 @router.get("/projects")

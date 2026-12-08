@@ -75,6 +75,17 @@ pub struct TimeEntry {
     pub activity: Option<Vec<ActivityBlock>>,
 }
 
+/// A screenshot waiting for `POST /api/screenshots`, its JPEG on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Screenshot {
+    pub client_id: String,
+    /// Client id of the time entry it was taken in.
+    pub entry_client_id: String,
+    /// UTC, like `2026-12-08T11:04:10Z`.
+    pub taken_at: String,
+    pub path: std::path::PathBuf,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
     /// The server refused the password or the token.
@@ -121,6 +132,52 @@ pub fn upload_entry(server_url: &str, token: &str, entry: &TimeEntry) -> Result<
         .send_json(entry);
     if let Ok(response) = &sent
         && matches!(response.status().as_u16(), 404 | 422)
+    {
+        return Ok(false);
+    }
+    read::<serde::de::IgnoredAny>(server_url, sent).map(|_| true)
+}
+
+/// Uploads a screenshot as a multipart form, after its time entry. Sending it again is safe (one per `client_id`).
+///
+/// `false` means the server will never take it: its entry is gone or was cut, or the file is.
+/// A 404 is an error instead: a server older than screenshots has no such route, and the screenshot waits.
+pub fn upload_screenshot(
+    server_url: &str,
+    token: &str,
+    shot: &Screenshot,
+) -> Result<bool, ApiError> {
+    let Ok(jpeg) = std::fs::read(&shot.path) else {
+        return Ok(false);
+    };
+    const BOUNDARY: &str = "hivetime-screenshot-boundary";
+    let mut body = Vec::new();
+    let fields = [
+        ("client_id", &shot.client_id),
+        ("entry_client_id", &shot.entry_client_id),
+        ("taken_at", &shot.taken_at),
+    ];
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"shot.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes());
+    body.extend_from_slice(&jpeg);
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    let sent = agent()
+        .post(url(server_url, "/api/screenshots"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .send(&body[..]);
+    if let Ok(response) = &sent
+        && matches!(response.status().as_u16(), 413 | 415 | 422)
     {
         return Ok(false);
     }
@@ -609,5 +666,99 @@ mod tests {
             serde_json::from_str(r#"{"id": 11, "name": "Design", "archived": false}"#).unwrap();
         assert_eq!(task.description, None);
         assert_eq!(task.created_at, None);
+    }
+
+    const SHOT: &str = r#"{"id": 3, "client_id": "7c2d1e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "user_id": 2, "entry_id": 7, "taken_at": "2026-12-08T11:04:10Z"}"#;
+
+    /// A screenshot whose file holds `fake-jpeg`, ASCII so the fake server can read the request as text.
+    fn shot(name: &str) -> Screenshot {
+        let path =
+            std::env::temp_dir().join(format!("hivetime-api-{}-{name}.jpg", std::process::id()));
+        std::fs::write(&path, "fake-jpeg").unwrap();
+        Screenshot {
+            client_id: "7c2d1e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f".into(),
+            entry_client_id: "3e75626a-9aaa-4395-ad52-07bf974bb1e5".into(),
+            taken_at: "2026-12-08T11:04:10Z".into(),
+            path,
+        }
+    }
+
+    #[test]
+    fn upload_screenshot_posts_a_multipart_form_with_the_jpeg() {
+        let (url, server) = fake_server("201 Created", SHOT);
+        assert_eq!(upload_screenshot(&url, "tok-123", &shot("form")), Ok(true));
+        let request = server.join().unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.starts_with("POST /api/screenshots HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("Bearer tok-123"), "{head}");
+        let boundary = head
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-type: multipart/form-data; boundary=")
+                    .map(String::from)
+            })
+            .expect("a multipart content type");
+        for part in [
+            "name=\"client_id\"\r\n\r\n7c2d1e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\r\n",
+            "name=\"entry_client_id\"\r\n\r\n3e75626a-9aaa-4395-ad52-07bf974bb1e5\r\n",
+            "name=\"taken_at\"\r\n\r\n2026-12-08T11:04:10Z\r\n",
+            "name=\"image\"; filename=\"shot.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nfake-jpeg\r\n",
+        ] {
+            assert!(body.contains(part), "{part} missing from {body}");
+        }
+        assert!(body.ends_with(&format!("--{boundary}--\r\n")), "{body}");
+    }
+
+    #[test]
+    fn upload_screenshot_is_done_when_the_server_already_had_it() {
+        let (url, _server) = fake_server("200 OK", SHOT);
+        assert_eq!(upload_screenshot(&url, "tok-123", &shot("again")), Ok(true));
+    }
+
+    #[test]
+    fn upload_screenshot_the_server_will_never_take_is_refused() {
+        for status in [
+            "413 Content Too Large",
+            "415 Unsupported Media Type",
+            "422 Unprocessable Content",
+        ] {
+            let (url, _server) = fake_server(status, r#"{"detail": "no"}"#);
+            assert_eq!(
+                upload_screenshot(&url, "tok-123", &shot("refused")),
+                Ok(false),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn upload_screenshot_to_a_server_without_screenshots_keeps_it() {
+        // A server older than this feature has no such route; the screenshot waits for its update.
+        let (url, _server) = fake_server("404 Not Found", r#"{"detail": "Not Found"}"#);
+        assert!(matches!(
+            upload_screenshot(&url, "tok-123", &shot("old-server")),
+            Err(ApiError::Other(_))
+        ));
+    }
+
+    #[test]
+    fn upload_screenshot_with_a_rejected_token_is_unauthorized() {
+        let (url, _server) = fake_server("401 Unauthorized", r#"{"detail": "Not authenticated"}"#);
+        assert_eq!(
+            upload_screenshot(&url, "tok-123", &shot("401")),
+            Err(ApiError::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn upload_screenshot_reports_an_unreachable_server() {
+        assert!(matches!(
+            upload_screenshot(&dead_url(), "tok-123", &shot("dead")),
+            Err(ApiError::Other(_))
+        ));
     }
 }
