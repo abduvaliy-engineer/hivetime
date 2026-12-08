@@ -5,20 +5,66 @@ services:
     build: .
     restart: unless-stopped
     environment:
-      DATABASE_URL: sqlite:////data/hivetime.db
+      DATABASE_URL: postgresql+psycopg://hivetime:${POSTGRES_PASSWORD}@db:5432/hivetime
     ports:
       # Loopback by default so the server is never published beyond the host by accident.
       - "${BIND_ADDR:-127.0.0.1}:8300:8300"
     volumes:
+      # Still holds the old SQLite file, which move-to-postgres reads (Q60).
       - data:/data
+    depends_on:
+      db:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8300/health')"]
       interval: 30s
       timeout: 5s
       retries: 3
 
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    # No ports: only the server and backup reach it, on the compose network (Q58).
+    environment:
+      POSTGRES_USER: hivetime
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: hivetime
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "hivetime", "-d", "hivetime"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backup:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGUSER: hivetime
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: hivetime
+    volumes:
+      - backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    # Daily dump, last 14 days kept (Q84).
+    command: ["sh", "-c", "while true; do pg_dump -Fc -f /backups/hivetime-$$(date +%F).dump && find /backups -name '*.dump' -mtime +13 -delete; sleep 86400; done"]
+    healthcheck:
+      # Healthy only while a dump from the last 25 hours exists.
+      test: ["CMD-SHELL", "find /backups -name '*.dump' -mmin -1500 | grep -q ."]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+
 volumes:
   data:
+  pgdata:
+  backups:
 
 networks:
   default:

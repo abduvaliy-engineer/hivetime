@@ -11,4 +11,4 @@ COPY . .
 USER hivetime
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8300
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8300"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8300 --workers 4"]
