@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% macro local(moment) %}{{ moment.astimezone(timezone).strftime("%Y-%m-%dT%H:%M:%S") }}{% endmacro %}
+{% block content %}
+<h1>Hours</h1>
+<p>
+  <a href="/?start={{ previous }}">Previous week</a>
+  {{ days[0] }} to {{ days[-1] }}
+  <a href="/?start={{ next }}">Next week</a>
+  (times in {{ timezone.key }})
+</p>
+<table>
+  <caption>Hours per member per day</caption>
+  <tr>
+    <th scope="col">Member</th>
+    {% for day in days %}<th scope="col" class="hours">{{ day.strftime("%a %d") }}</th>{% endfor %}
+    <th scope="col" class="hours">Total</th>
+  </tr>
+  {% for email, by_day in seconds|dictsort %}
+  <tr>
+    <th scope="row">{{ email }}</th>
+    {% for day in days %}<td class="hours">{{ by_day.get(day, 0)|hours }}</td>{% endfor %}
+    <td class="hours">{{ by_day.values()|sum|hours }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="9">No time tracked in these days.</td></tr>
+  {% endfor %}
+</table>
+{% if entries %}
+<table>
+  <caption>Time entries</caption>
+  <tr>
+    <th scope="col">Member</th>
+    <th scope="col">Project</th>
+    <th scope="col">Task</th>
+    <th scope="col">Start and stop</th>
+    <th scope="col" class="hours">Hours</th>
+    <th scope="col">Delete</th>
+  </tr>
+  {% for entry in entries %}
+  <tr>
+    <td>{{ entry.user.email }}</td>
+    <td>{{ entry.task.project.name }}</td>
+    <td>{{ entry.task.name }}</td>
+    <td>
+      <form method="post" action="/entries/{{ entry.id }}?start={{ days[0] }}">
+        {# The form says which timezone its times are in: the tz cookie may change before it is sent. #}
+        <input type="hidden" name="timezone" value="{{ timezone.key }}">
+        {# step=1 keeps the seconds, so saving an untouched entry does not shorten it. #}
+        <input type="datetime-local" step="1" name="started_at" value="{{ local(entry.started_at) }}" required aria-label="Start">
+        <input type="datetime-local" step="1" name="stopped_at" value="{{ local(entry.stopped_at) }}" required aria-label="Stop">
+        <button>Save</button>
+      </form>
+    </td>
+    <td class="hours">{{ (entry.stopped_at - entry.started_at).total_seconds()|hours }}</td>
+    <td>
+      <form method="post" action="/entries/{{ entry.id }}/delete?start={{ days[0] }}" hx-confirm="Delete this time entry?">
+        <button>Delete</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endblock %}

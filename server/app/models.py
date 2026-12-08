@@ -91,7 +91,7 @@ class Project(Base):
     name: Mapped[str]
     # Archived instead of deleted so time entries keep their project and task.
     archived: Mapped[bool] = mapped_column(default=False)
-    tasks: Mapped[list["Task"]] = relationship(order_by="Task.id")
+    tasks: Mapped[list["Task"]] = relationship(order_by="Task.id", back_populates="project")
 
 
 class Task(Base):
@@ -101,6 +101,7 @@ class Task(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"))
+    project: Mapped[Project] = relationship(back_populates="tasks")
     name: Mapped[str]
     archived: Mapped[bool] = mapped_column(default=False)
 
@@ -115,6 +116,8 @@ class TimeEntry(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     client_id: Mapped[uuid.UUID]
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    user: Mapped[User] = relationship()
     task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
+    task: Mapped[Task] = relationship()
     started_at: Mapped[datetime] = mapped_column(UtcDateTime)
     stopped_at: Mapped[datetime] = mapped_column(UtcDateTime)
