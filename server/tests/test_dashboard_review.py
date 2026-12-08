@@ -115,3 +115,13 @@ def test_pages_use_the_humblebee_theme_and_local_fonts(client):
         response = client.get(f"/static/fonts/{font}")
         assert response.status_code == 200
         assert response.content[:4] == b"wOF2"
+
+
+def test_pages_show_the_hivetime_logo(client):
+    page = client.get("/login").text
+
+    assert 'rel="icon" href="/static/logo-64.png"' in page
+    assert '<img src="/static/logo-64.png"' in page
+    logo = client.get("/static/logo-64.png")
+    assert logo.status_code == 200
+    assert logo.content[:8] == b"\x89PNG\r\n\x1a\n"

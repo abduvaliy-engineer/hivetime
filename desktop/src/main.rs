@@ -386,6 +386,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("hivetime")
+            .with_icon(theme::icon())
             .with_inner_size([340.0, 300.0]),
         ..Default::default()
     };
@@ -955,5 +956,12 @@ mod tests {
             "manrope"
         );
         assert_eq!(fonts.families[&egui::FontFamily::Monospace][0], "plex-mono");
+    }
+
+    #[test]
+    fn the_window_icon_is_the_hivetime_logo() {
+        let icon = theme::icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
     }
 }

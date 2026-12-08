@@ -76,6 +76,12 @@ pub fn visuals() -> egui::Visuals {
     visuals
 }
 
+/// The hivetime logo as the window icon.
+pub fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo-256.png"))
+        .expect("the bundled logo is a valid PNG")
+}
+
 /// Puts the fonts, colors and a comfortable control size on the window.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
