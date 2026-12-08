@@ -220,7 +220,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::api::Task;
+    use crate::api::{ActivityBlock, Task};
 
     /// A database path in a fresh directory of its own.
     fn db_path(name: &str) -> PathBuf {
@@ -488,6 +488,7 @@ mod tests {
                 task_id: 11,
                 started_at: "2026-12-08T11:00:00Z".into(),
                 stopped_at: "2026-12-08T11:01:00Z".into(),
+                activity: None,
             }]
         );
     }
@@ -625,5 +626,56 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn active_seconds_add_up_per_block_on_the_running_entry() {
+        let mut store = Store::open(&db_path("active")).unwrap();
+        store.set_tracks_activity(true);
+        store.start(11, 1_200).unwrap();
+        store.add_active(1_200, 100).unwrap();
+        store.add_active(1_200, 50).unwrap();
+        store.add_active(1_800, 30).unwrap();
+        store.stop(1_900).unwrap();
+        let entry = store.unsynced().unwrap().remove(0);
+        assert_eq!(
+            entry.activity,
+            Some(vec![
+                ActivityBlock {
+                    block_start: "1970-01-01T00:20:00Z".into(),
+                    active_seconds: 150
+                },
+                ActivityBlock {
+                    block_start: "1970-01-01T00:30:00Z".into(),
+                    active_seconds: 30
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn an_entry_tracked_without_an_idle_source_has_no_activity_data() {
+        let store = tracked("no-activity", &[1_000]);
+        // Nothing marked this store as having an idle source.
+        assert_eq!(store.unsynced().unwrap()[0].activity, None);
+    }
+
+    #[test]
+    fn active_seconds_with_nothing_running_go_nowhere() {
+        let mut store = Store::open(&db_path("active-idle")).unwrap();
+        store.set_tracks_activity(true);
+        store.add_active(1_200, 100).unwrap();
+        store.start(11, 1_200).unwrap();
+        store.stop(1_300).unwrap();
+        assert_eq!(store.unsynced().unwrap()[0].activity, Some(vec![]));
+    }
+
+    #[test]
+    fn an_entry_with_an_idle_source_and_no_input_has_empty_activity() {
+        let mut store = Store::open(&db_path("no-input")).unwrap();
+        store.set_tracks_activity(true);
+        store.start(11, 1_000).unwrap();
+        store.stop(1_060).unwrap();
+        assert_eq!(store.unsynced().unwrap()[0].activity, Some(vec![]));
     }
 }

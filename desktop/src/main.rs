@@ -1,5 +1,6 @@
 //! hivetime desktop app: log in to the server, pick a task and track time on it.
 
+mod activity;
 mod api;
 mod config;
 mod store;
@@ -13,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use api::{ApiError, Project, TimeEntry, User};
 use config::Config;
 use eframe::egui;
+use activity::{IdleAnswer, IdleEvent};
 use store::{Running, Store};
 
 /// Seconds between two sync rounds.
@@ -976,5 +978,111 @@ mod tests {
         // With vsync on, eglSwapBuffers waited for a frame callback Hyprland did not send,
         // so the window stopped answering pings and got the "not responding" dialog.
         assert!(!native_options().vsync);
+    }
+
+    /// An app with an idle source whose timer was started on task 11 at second 1000.
+    fn watched(name: &str) -> App {
+        let mut app = app(name, Some("tok-123"));
+        app.enable_activity(1000);
+        app.task = Some(11);
+        app.start_timer(1000);
+        app
+    }
+
+    #[test]
+    fn a_short_break_asks_nothing() {
+        let mut app = watched("short-idle");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_100 + 299));
+        assert_eq!(app.idle_prompt, None);
+    }
+
+    #[test]
+    fn five_minutes_without_input_asks_what_to_do_with_them() {
+        let mut app = watched("long-idle");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        assert_eq!(app.idle_prompt, Some((1_100, 1_400)));
+    }
+
+    #[test]
+    fn idle_with_no_timer_running_asks_nothing() {
+        let mut app = app("idle-no-timer", Some("tok-123"));
+        app.enable_activity(1000);
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(2_000));
+        assert_eq!(app.idle_prompt, None);
+    }
+
+    #[test]
+    fn keep_leaves_the_entry_running() {
+        let mut app = watched("idle-keep");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::Keep, 1_420);
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(stored(&app).entries().unwrap().len(), 1);
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(1000));
+    }
+
+    #[test]
+    fn drop_and_continue_cuts_the_idle_time_out() {
+        let mut app = watched("idle-continue");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::DropAndContinue, 1_420);
+        let entries = stored(&app).entries().unwrap();
+        assert_eq!(entries[0].stopped_at, Some(1_100));
+        assert_eq!((entries[1].task_id, entries[1].started_at, entries[1].stopped_at), (11, 1_400, None));
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(1_400));
+    }
+
+    #[test]
+    fn drop_and_stop_ends_the_entry_where_idle_began() {
+        let mut app = watched("idle-stop");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::DropAndStop, 1_420);
+        let entries = stored(&app).entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].stopped_at, Some(1_100));
+        assert_eq!(app.running, None);
+    }
+
+    /// Active seconds per block of the oldest waiting entry.
+    fn activity_of_first(app: &App) -> Option<Vec<i64>> {
+        let entry = stored(app).unsynced().unwrap().remove(0);
+        entry.activity.map(|blocks| blocks.into_iter().map(|block| block.active_seconds).collect())
+    }
+
+    #[test]
+    fn stopping_saves_the_active_seconds() {
+        let mut app = watched("activity-stop");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_150));
+        app.stop_timer(1_180);
+        // 1000 to 1100 and 1150 to 1180, all inside the 600 to 1200 block.
+        assert_eq!(activity_of_first(&app), Some(vec![130]));
+    }
+
+    #[test]
+    fn input_while_the_question_is_open_goes_to_the_entry_that_goes_on() {
+        let mut app = watched("activity-continue");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::DropAndContinue, 1_420);
+        app.stop_timer(1_500);
+        // First entry: 1000 to 1100 active. Second: 1400 to 1500 active.
+        assert_eq!(activity_of_first(&app), Some(vec![100]));
+        let second = stored(&app).unsynced().unwrap().remove(1);
+        let seconds: Vec<_> = second.activity.unwrap().into_iter().map(|b| b.active_seconds).collect();
+        assert_eq!(seconds, [100]);
+    }
+
+    #[test]
+    fn without_an_idle_source_no_activity_is_claimed() {
+        let mut app = tracking("activity-none");
+        app.stop_timer(1_180);
+        assert_eq!(activity_of_first(&app), None);
     }
 }
