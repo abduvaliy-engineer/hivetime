@@ -70,5 +70,11 @@ Timezones (Q101, Q102): no switch and no timezone picker. Every time shows on th
 - Login stays the Jinja2 `/login` page for now (Q139); after login it sends the person to the React Dashboard.
 - Build backend PR 4 first (`member_id`, `hour`, `sub_group` on totals), then this page (Q140). Until PR 6 lands, the Timesheet shows no running entry and Team now shows its empty line; until screenshots land, Recent activity shows its empty line.
 
+## Built (branch `feature/web-dashboard`)
+- Backend: `GET /dashboard/data` (Q147) in `server/app/services/dashboard.py`, tested in `server/tests/test_web_dashboard.py`. Entries are still read on Tashkent's clock until PR 3b adds their timezone.
+- Web: `web/src/App.tsx` (sidebar, header, ME / ALL), `web/src/components/dashboard.tsx` (cards), `web/src/lib/dashboard.ts` (sums, honeycomb, Group by), tests in `web/src/lib/dashboard.test.ts`.
+- Docker: `server/Dockerfile` builds `web/` (Q149); run `docker compose up --build` in `server/`.
+- Not yet: Running in the Timesheet and Team now (PR 6), Recent activity (screenshots), Project manager role, the person's own timezone (PR 3b). Each card shows its empty line until then.
+
 ## Open
 - The demo hides Members in the sidebar for anyone but the Owner. Confirm when the Members page is grilled.

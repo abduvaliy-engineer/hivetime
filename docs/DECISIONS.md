@@ -139,6 +139,9 @@
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
 - Q145: Fable workers on the `hivetime` kanban board write the backend PRs; Claude reviews them and merges each into `dev` once its tests pass. Overrides "Abduvaliy merges" in the handoff.
 - Q146: The open details of PR 4 and PR 6 are asked of Abduvaliy when each PR comes up.
+- Q147: The Dashboard page reads one dashboard-only route, `GET /dashboard/data` (login cookie, out of the OpenAPI spec): this week's and last week's tracked and active seconds per person, task, day and clock hour, plus today's last five entries. The page adds them up itself (tiles, honeycomb, Group by, ME). Replaces backend PR 4's totals for this page; the public totals API waits for a client that needs it.
+- Q148: The web sidebar stays in place while the page scrolls and scrolls on its own only when its links do not fit. It links Dashboard, Time (the Jinja2 hours page) and, for the Owner, Projects; Members is left out until that page exists.
+- Q149: The server image builds `web/` in a node stage and serves it from `/web/dist` (`WEB_DIST`). The Jinja2 login form and its Dashboard link skip htmx boost so the React page always loads in full.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
 - Q142: `hivetime.sh` at the repo root installs the desktop app per user by building it from source with cargo (`~/.local/bin`, a desktop entry and icon). No sudo, no prebuilt binaries.
 - Q143: Releases follow SemVer as git tags `vX.Y.Z` matching `desktop/Cargo.toml`. 0.x releases until the web dashboard ships, then 1.0.0 (Q138: when all four pages have replaced the Jinja2 pages). Steps in `docs/RELEASING.md`.
