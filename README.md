@@ -7,6 +7,20 @@ Self-hosted time tracker in the spirit of Hubstaff: a Rust desktop app that trac
 
 See `docs/PLAN.md`.
 
+## Install the desktop app
+
+```sh
+git clone https://github.com/abduvaliy-engineer/hivetime.git && cd hivetime
+./hivetime.sh install          # newest release (or the dev branch before the first one)
+./hivetime.sh install 0.1.0    # a given release
+./hivetime.sh update           # newest release, if newer
+./hivetime.sh status           # what is installed and where
+./hivetime.sh version
+./hivetime.sh uninstall        # keeps your login and time entries; --purge deletes them
+```
+
+It needs `git` and `cargo` ([rustup](https://rustup.rs)), builds from source and installs to `~/.local/bin` with a launcher entry. Releases are `vX.Y.Z` tags, see `docs/RELEASING.md` and `CHANGELOG.md`.
+
 ## Server
 
 ```sh
