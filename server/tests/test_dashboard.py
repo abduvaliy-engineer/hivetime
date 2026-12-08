@@ -77,7 +77,7 @@ def test_login_sets_a_cookie_that_scripts_cannot_read(client, owner):  # noqa: F
     response = sign_in(client)
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/"
+    assert response.headers["location"] == "/dashboard"
     cookie = response.headers["set-cookie"].lower()
     assert cookie.startswith("token=")
     assert "httponly" in cookie
