@@ -1,10 +1,10 @@
 # Handoff: web Dashboard page
 
-For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q124), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
+For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q125), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
 
 ## Design
 Clickable demo: https://claude.ai/artifact/KdrjEZB6qR1BBBGbirDZ1S
-- One board: the sidebar, the header (Q114) and the Recent activity + Timesheet row. This week (Q108 to Q110) is settled but not back in the demo yet; build it from this text. The screenshot frames are empty because no screenshots exist yet; their % badges are real.
+- One board: the sidebar, the header (Q114) and the Recent activity + Timesheet row. The screenshot frames are empty because no screenshots exist yet; their % badges are real.
 - The board shows a read-only snapshot of real HumbleBee data from Dec 8. Build from the API, never from these numbers.
 - Colors and fonts are the `docs/DESIGN.md` tokens; Manrope for text, IBM Plex Mono for every number. Contrast checked: muted `#a1a1a1` on card `#171717` is about 7:1, honey `#ffb902` on `#111111` about 11:1.
 
@@ -31,14 +31,14 @@ Row of two cards under the header (Q119 to Q121, from Hubstaff), each with a lin
 
 | Part | Content | Data |
 |---|---|---|
-| RECENT ACTIVITY (Q119) | 3 x 2 grid of the latest 6 screenshots in scope, newest first, one per 10-minute block. Each tile is only the screenshot (16:10, rounded 6 px) with the block's activity % as a honey badge in its top-right corner ("–" when not measured). A tile is a link that opens the full screenshot; its `aria-label` says time, person, task and % ("Screenshot 23:10 to 23:20, reverse engineering, activity 70%"). "View activity ›" opens the Time page for today. | backend "Screenshots" (phase 4); until it ships the card shows its empty line |
+| RECENT ACTIVITY (Q119) | 3 x 2 grid of the latest 6 screenshots in scope, newest first, one per 10-minute block. Each tile is only the screenshot (16:10, rounded 6 px) with the block's activity % as a honey badge in its top-right corner ("–" when not measured). A tile is a link that opens the full screenshot; its `aria-label` says time, person, task and % ("Screenshot 23:10 to 23:20, reverse engineering, activity 70%"). On hover and keyboard focus (Q125) the tile dims (`#111111` at 70%) and shows a "View screen" pill centered and the screenshot's date and time at the bottom ("Tue, Dec 8, 2026 23:10", on the tracker's clock); the % badge stays on top; the fade is 150 ms and off under reduced motion. "View activity ›" opens the Time page for today. | backend "Screenshots" (phase 4); until it ships the card shows its empty line |
 | TIMESHEET (Q120) | Today's entries in scope, the latest 5, oldest first. Columns Project (a muted circle with the project's initial, the project name, the task under it), Date, Start time, Stop time, Duration (`h:mm:ss`); under ALL with more than one person, a Person column. A running entry shows "Running" in honey and counts to now. No amount. "View daily timesheet ›" opens the Time page for today. | entries list `from=<today>&to=<today>` (PR 3), running entries (PR 6), each entry's `timezone` for its clock (PR 3b) |
 
 Task names written as a Markdown link show only the link text, cut with "…" and the full name on hover (Q123). Activity badges are honey only (Q124).
 
-This week (Q108 to Q110), a two-column block:
-- Left: a bar chart of hours Mon to Sun (honey bars, today's in `#cd8900`, empty days a thin `#ffffff21` line, hours above each bar); a bar opens the Time page for that day. Recharts.
-- Under it: "Group by [People] and [Projects]" (two selects; choices People, Projects, Tasks; the second never repeats the first). Owner and Project manager start on People, Member on Projects and has no People choice. Table columns Name, Duration, Activity; a first-level row is a button with `aria-expanded` that opens its second-level rows; the first row starts open. Last row: Total (summed Duration, hours-weighted average Activity).
+This week (Q108 to Q110), one full-width card under the row, titled THIS WEEK (Q122), top to bottom:
+- A bar chart of hours Mon to Sun (honey bars, today's in `#cd8900`, empty days a thin `#ffffff21` line, hours above each bar); a bar opens the Time page for that day. Recharts.
+- Under the chart, a divider row: "Group by [People] and [Projects]" (two selects; choices People, Projects, Tasks; the second never repeats the first). Owner and Project manager start on People, Member on Projects and has no People choice. Table columns Name, Duration, Activity; a first-level row is a button with `aria-expanded` that opens its second-level rows; the first row starts open. Last row: Total (summed Duration, hours-weighted average Activity).
 - No tiles here: the header tiles replace Tracked, Activity and People tracked (Q118).
 - No billable time, amount or cost, no donut (Q109).
 - Data: totals `group=<first>&sub_group=<second>` for the table, `group=day` for the chart.

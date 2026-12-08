@@ -119,6 +119,7 @@
 - Q122: Card titles sit inside the card in small bold caps, as in Hubstaff and the header tiles. Overturns Q105.
 - Q123: A task name written as a Markdown link (`[BR-300: ...](https://linear...)`) shows only its link text; long names end with "…" and show in full on hover.
 - Q124: Activity % badges are honey only, no red, orange or green; the number carries the level.
+- Q125: Hovering or focusing a screenshot dims it and shows a "View screen" pill in the middle and the screenshot's date and time at the bottom ("Tue, Dec 8, 2026 23:10", the tracker's clock); the % badge stays.
 - Backend PR order: 1 Postgres + test switch + 4 workers; 2 copy command; 3 list limits + indexes; 3b entry timezone; 4 totals; 5 load test; 6 running entries + last seen; 7a project members + Everyone; 7b Project manager rights; 8 desktop sends at Start.
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
