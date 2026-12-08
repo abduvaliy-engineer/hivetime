@@ -1554,6 +1554,8 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::Mutex;
 
     use super::*;
     use crate::api::{Organization, Role, Task};
@@ -1781,85 +1783,110 @@ mod tests {
     }
 
     #[test]
-    fn pulled_projects_start_the_upload_of_waiting_entries() {
-        let mut app = tracked("upload-starts", &[1000]);
-        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
-        assert!(app.pending.is_some());
-    }
-
-    #[test]
-    fn a_running_entry_is_not_uploaded() {
-        let mut app = tracking("upload-running");
+    fn the_window_leaves_uploads_to_the_worker() {
+        // Two uploaders would race on the same entries.
+        let mut app = tracked("upload-not-ui", &[1000]);
         app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
         assert!(app.pending.is_none());
     }
 
+    /// A background worker on the app's files.
+    fn worker(app: &App) -> Worker {
+        Worker::new(app.config_path.clone(), &db_path(app)).unwrap()
+    }
+
+    /// Points the app at a server answering every request with `status`; hands back the requests it got.
+    fn serving(app: &mut App, status: &'static str) -> Arc<Mutex<Vec<String>>> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        app.config.server_url = format!("http://{}", listener.local_addr().unwrap());
+        app.save();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = BufReader::new(stream.unwrap());
+                let mut head = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    head.push(line.trim().to_string());
+                }
+                let length = head.iter().find_map(|line| {
+                    let line = line.to_ascii_lowercase();
+                    line.strip_prefix("content-length: ")?.parse().ok()
+                });
+                reader
+                    .read_exact(&mut vec![0; length.unwrap_or(0)])
+                    .unwrap();
+                log.lock()
+                    .unwrap()
+                    .push(head[0].rsplit_once(' ').unwrap().0.to_string());
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+                reader.into_inner().write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        seen
+    }
+
     #[test]
-    fn an_uploaded_entry_no_longer_waits() {
-        let mut app = pulled(tracked("uploaded", &[1000]));
-        let id = waiting(&app).remove(0);
-        app.handle(&egui::Context::default(), Reply::Uploaded(id, Ok(true)));
+    fn the_worker_uploads_stopped_entries_without_the_window() {
+        let mut app = tracked("worker-upload", &[1000, 2000]);
+        let seen = serving(&mut app, "201 Created");
+        assert_eq!(worker(&app).upload(), Ok(()));
+        assert_eq!(*seen.lock().unwrap(), ["POST /api/time-entries"; 2]);
         assert_eq!(waiting(&app), Vec::<String>::new());
-        assert!(app.pending.is_none());
     }
 
     #[test]
-    fn an_uploaded_entry_is_followed_by_the_next_one() {
-        let mut app = pulled(tracked("upload-next", &[1000, 2000]));
-        let ids = waiting(&app);
-        app.handle(
-            &egui::Context::default(),
-            Reply::Uploaded(ids[0].clone(), Ok(true)),
-        );
-        assert_eq!(waiting(&app), ids[1..]);
-        assert!(app.pending.is_some());
+    fn the_worker_leaves_a_running_entry() {
+        let mut app = tracking("worker-running");
+        let seen = serving(&mut app, "201 Created");
+        assert_eq!(worker(&app).upload(), Ok(()));
+        assert_eq!(*seen.lock().unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_worker_uploads_nothing_without_a_token() {
+        let mut app = tracked("worker-no-token", &[1000]);
+        let seen = serving(&mut app, "201 Created");
+        app.config.token = None;
+        app.save();
+        assert_eq!(worker(&app).upload(), Ok(()));
+        assert_eq!(*seen.lock().unwrap(), Vec::<String>::new());
+        assert_eq!(waiting(&app).len(), 1);
     }
 
     #[test]
     fn a_refused_entry_keeps_waiting_and_the_next_one_is_uploaded() {
-        let mut app = pulled(tracked("upload-refused", &[1000, 2000]));
+        let mut app = tracked("upload-refused", &[1000, 2000]);
         let ids = waiting(&app);
-        app.handle(
-            &egui::Context::default(),
-            Reply::Uploaded(ids[0].clone(), Ok(false)),
-        );
+        let seen = serving(&mut app, "422 Unprocessable Entity");
+        assert!(matches!(worker(&app).upload(), Err(ApiError::Other(_))));
+        assert_eq!(seen.lock().unwrap().len(), 2);
         assert_eq!(waiting(&app), ids);
-        assert!(app.pending.is_some());
-        assert!(!app.message.is_empty());
     }
 
     #[test]
     fn an_unreachable_server_ends_the_upload_and_the_entries_keep_waiting() {
-        let mut app = pulled(tracked("upload-offline", &[1000, 2000]));
+        let app = tracked("upload-offline", &[1000, 2000]);
         let ids = waiting(&app);
-        app.handle(
-            &egui::Context::default(),
-            Reply::Uploaded(ids[0].clone(), Err(unreachable())),
-        );
+        assert!(matches!(worker(&app).upload(), Err(ApiError::Other(_))));
         assert_eq!(waiting(&app), ids);
-        assert!(app.pending.is_none());
-        assert_eq!(app.message, "Could not reach the server");
-        assert_eq!(app.config.token.as_deref(), Some("tok-123"));
     }
 
     #[test]
-    fn a_token_rejected_on_an_upload_is_forgotten_on_disk() {
-        let mut app = pulled(tracked("upload-rejected", &[1000]));
+    fn a_rejected_token_ends_the_upload_and_the_entries_keep_waiting() {
+        let mut app = tracked("upload-rejected", &[1000, 2000]);
         let ids = waiting(&app);
-        app.handle(
-            &egui::Context::default(),
-            Reply::Uploaded(ids[0].clone(), Err(ApiError::Unauthorized)),
-        );
-        assert_eq!(Config::load(&app.config_path).token, None);
+        let seen = serving(&mut app, "401 Unauthorized");
+        assert_eq!(worker(&app).upload(), Err(ApiError::Unauthorized));
+        assert_eq!(seen.lock().unwrap().len(), 1);
         assert_eq!(waiting(&app), ids);
-        assert!(!app.message.is_empty());
-    }
-
-    #[test]
-    fn waiting_entries_are_uploaded_after_a_restart() {
-        let mut app = restarted(tracked("upload-restart", &[1000]));
-        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
-        assert!(app.pending.is_some());
     }
 
     #[test]
@@ -1885,17 +1912,6 @@ mod tests {
         app.sync_when_due(&ctx, 1059);
         assert!(app.pending.is_none());
         app.sync_when_due(&ctx, 1060);
-        assert!(app.pending.is_some());
-    }
-
-    #[test]
-    fn stop_makes_a_sync_due() {
-        let mut app = tracking("sync-stop");
-        let ctx = egui::Context::default();
-        app.sync_when_due(&ctx, 1000);
-        app.pending = None;
-        app.stop_timer(1010);
-        app.sync_when_due(&ctx, 1011);
         assert!(app.pending.is_some());
     }
 
@@ -2061,9 +2077,13 @@ mod tests {
         app.pending = None;
         app.handle(&ctx, Reply::Me(Ok(user_named("bob@example.com"))));
         app.pending = None;
-        app.handle(&ctx, Reply::Projects(Ok(projects())));
-        assert!(app.pending.is_none(), "an upload started for Bob");
-        assert_eq!(stored(&app).entries().unwrap().len(), 1);
+        let seen = serving(&mut app, "201 Created");
+        assert_eq!(worker(&app).upload(), Ok(()));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Vec::<String>::new(),
+            "Bob uploaded Ada's time"
+        );
     }
 
     #[test]
@@ -2080,8 +2100,9 @@ mod tests {
         app.pending = None;
         app.handle(&ctx, Reply::Me(Ok(user_named("ada@example.com"))));
         app.pending = None;
-        app.handle(&ctx, Reply::Projects(Ok(projects())));
-        assert!(app.pending.is_some());
+        let seen = serving(&mut app, "201 Created");
+        assert_eq!(worker(&app).upload(), Ok(()));
+        assert_eq!(*seen.lock().unwrap(), ["POST /api/time-entries"]);
     }
 
     #[test]
@@ -2419,89 +2440,98 @@ mod tests {
     }
 
     /// Seconds in `from..to` at which a screenshot came due.
-    fn due_seconds(app: &mut App, from: i64, to: i64) -> Vec<i64> {
-        (from..to).filter(|&second| app.shot_due(second)).collect()
+    fn due_seconds(worker: &mut Worker, from: i64, to: i64) -> Vec<i64> {
+        (from..to)
+            .filter(|&second| worker.shot_due(second))
+            .collect()
     }
 
     #[test]
     fn a_screenshot_is_due_once_per_block_inside_its_tracked_part() {
         // Started at 1000, so only 1000..1200 of the 600 block is tracked.
-        let mut app = tracking("shot-due");
-        let first = due_seconds(&mut app, 1_000, 1_200);
+        let app = tracking("shot-due");
+        let mut worker = worker(&app);
+        let first = due_seconds(&mut worker, 1_000, 1_200);
         assert_eq!(first.len(), 1, "{first:?}");
-        assert_eq!(due_seconds(&mut app, 1_200, 1_800).len(), 1);
+        assert_eq!(due_seconds(&mut worker, 1_200, 1_800).len(), 1);
     }
 
     #[test]
     fn no_screenshot_is_due_without_a_running_timer() {
-        let mut app = app("shot-idle", Some("tok-123"));
-        assert_eq!(due_seconds(&mut app, 1_000, 2_200), Vec::<i64>::new());
+        let app = app("shot-idle", Some("tok-123"));
+        assert_eq!(
+            due_seconds(&mut worker(&app), 1_000, 2_200),
+            Vec::<i64>::new()
+        );
+    }
+
+    /// Runs the worker's clock over `from..to` with a fake capture; the seconds a screenshot was saved at.
+    fn shot_seconds(worker: &mut Worker, from: i64, to: i64, jpeg: Option<&[u8]>) -> Vec<i64> {
+        let capture = || jpeg.map(<[u8]>::to_vec);
+        (from..to)
+            .filter(|&second| worker.shoot(second, capture) == Ok(true))
+            .collect()
+    }
+
+    #[test]
+    fn the_worker_takes_a_screenshot_per_block_and_uploads_it_after_its_entry() {
+        let mut app = tracking("worker-shot");
+        let mut worker = worker(&app);
+        assert_eq!(
+            shot_seconds(&mut worker, 1_000, 1_800, Some(b"fake-jpeg")).len(),
+            2
+        );
+        app.stop_timer(1_800);
+        let seen = serving(&mut app, "201 Created");
+        assert_eq!(worker.upload(), Ok(()));
+        let entry_then_shots = [
+            "POST /api/time-entries",
+            "POST /api/screenshots",
+            "POST /api/screenshots",
+        ];
+        assert_eq!(*seen.lock().unwrap(), entry_then_shots);
+        assert_eq!(stored(&app).unsynced_screenshots().unwrap(), vec![]);
+        let files = fs::read_dir(db_path(&app).with_file_name("screenshots")).unwrap();
+        assert_eq!(files.count(), 0);
     }
 
     #[test]
     fn a_failed_capture_saves_nothing() {
         let mut app = tracking("shot-failed");
-        assert!(!app.save_screenshot(1_100, None));
-        app.stop_timer(1_200);
-        let mut app = pulled(app);
-        let id = waiting(&app).remove(0);
-        app.handle(&egui::Context::default(), Reply::Uploaded(id, Ok(true)));
-        assert_eq!(stored(&app).unsynced_screenshots().unwrap(), vec![]);
-    }
-
-    /// An app with one screenshot taken at 1100 in an entry the server already has.
-    fn shot_taken(name: &str) -> App {
-        let mut app = tracking(name);
-        assert!(app.save_screenshot(1_100, Some(b"fake-jpeg".to_vec())));
-        app.stop_timer(1_200);
-        let mut app = pulled(app);
-        let id = waiting(&app).remove(0);
-        app.handle(&egui::Context::default(), Reply::Uploaded(id, Ok(true)));
-        app
-    }
-
-    #[test]
-    fn a_screenshot_is_not_uploaded_before_its_entry() {
-        let mut app = tracking("shot-before-entry");
-        app.save_screenshot(1_100, Some(b"fake-jpeg".to_vec()));
-        app.stop_timer(1_200);
-        let mut app = pulled(app);
-        // The round started with the entry not on the server, so only the entry goes up.
-        let id = waiting(&app).remove(0);
-        app.handle(&egui::Context::default(), Reply::Uploaded(id, Ok(true)));
-        assert!(app.pending.is_none());
-        assert_eq!(stored(&app).unsynced_screenshots().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn the_next_round_uploads_the_screenshot_after_its_entry() {
-        let mut app = shot_taken("shot-upload");
-        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
-        assert!(app.pending.is_some());
-    }
-
-    #[test]
-    fn an_uploaded_screenshot_leaves_the_disk() {
-        let app = shot_taken("shot-uploaded");
-        let shot = stored(&app).unsynced_screenshots().unwrap().remove(0);
-        let mut app = pulled(app);
-        app.handle(
-            &egui::Context::default(),
-            Reply::ShotUploaded(shot.client_id.clone(), Ok(true)),
+        let mut worker = worker(&app);
+        assert_eq!(
+            shot_seconds(&mut worker, 1_000, 1_800, None),
+            Vec::<i64>::new()
         );
-        assert_eq!(stored(&app).unsynced_screenshots().unwrap(), vec![]);
-        assert!(!shot.path.exists());
+        app.stop_timer(1_800);
+        let seen = serving(&mut app, "201 Created");
+        assert_eq!(worker.upload(), Ok(()));
+        assert_eq!(*seen.lock().unwrap(), ["POST /api/time-entries"]);
+    }
+
+    #[test]
+    fn a_screenshot_waits_while_its_entry_is_refused() {
+        let mut app = tracking("shot-refused-entry");
+        let mut worker = worker(&app);
+        shot_seconds(&mut worker, 1_000, 1_200, Some(b"fake-jpeg"));
+        app.stop_timer(1_200);
+        let seen = serving(&mut app, "422 Unprocessable Entity");
+        assert!(worker.upload().is_err());
+        assert_eq!(*seen.lock().unwrap(), ["POST /api/time-entries"]);
     }
 
     #[test]
     fn an_unreachable_server_keeps_the_screenshot() {
-        let app = shot_taken("shot-offline");
-        let shot = stored(&app).unsynced_screenshots().unwrap().remove(0);
-        let mut app = pulled(app);
-        app.handle(
-            &egui::Context::default(),
-            Reply::ShotUploaded(shot.client_id.clone(), Err(unreachable())),
-        );
-        assert_eq!(stored(&app).unsynced_screenshots().unwrap(), vec![shot]);
+        let mut app = tracking("shot-offline");
+        let mut worker = worker(&app);
+        shot_seconds(&mut worker, 1_000, 1_200, Some(b"fake-jpeg"));
+        app.stop_timer(1_200);
+        let store = stored(&app);
+        store.mark_synced(&waiting(&app)[0]).unwrap();
+        assert!(worker.upload().is_err());
+        let [shot] = &store.unsynced_screenshots().unwrap()[..] else {
+            panic!("expected the screenshot to wait");
+        };
+        assert!(shot.path.exists());
     }
 }
