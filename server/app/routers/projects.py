@@ -1,6 +1,7 @@
 """Projects and tasks: an Owner manages them, every user of the organization reads them."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.dependencies import current_user, require_owner
-from app.models import Project, Task, User
+from app.models import Project, Role, Task, User
 from app.services import projects
 
 router = APIRouter(prefix="/api", tags=["projects"])
@@ -21,6 +22,12 @@ class NewName(BaseModel):
     """Name of a project or task to create."""
 
     name: Name
+
+
+class NewTask(NewName):
+    """Name and optional description of a task to create."""
+
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
 
 
 class Changes(BaseModel):
@@ -39,6 +46,9 @@ class TaskOut(BaseModel):
     project_id: int
     name: str
     archived: bool
+    description: str | None
+    created_at: datetime
+    updated_at: datetime
 
 
 class ProjectOut(BaseModel):
@@ -117,49 +127,53 @@ def edit_project(
 
 @router.post("/projects/{project_id}/tasks", status_code=201, response_model=TaskOut, responses=NO_PROJECT)
 def create_task(
-    project_id: int, body: NewName, owner: User = Depends(require_owner), session: Session = Depends(get_session)
+    project_id: int, body: NewTask, user: User = Depends(current_user), session: Session = Depends(get_session)
 ) -> Task:
-    """Add a task to a project. Owner only.
+    """Add a task to a project. A Member may add tasks only to projects that are not archived (Q55).
 
     \f
     Args:
         project_id: Id of the project.
-        body: Name of the task.
-        owner: The logged-in Owner.
+        body: Name and optional description of the task.
+        user: The logged-in Owner or Member.
         session: Database session.
 
     Returns:
         The new task.
 
     Raises:
-        HTTPException: 404 if the Owner's organization has no such project.
+        HTTPException: 404 if the user's organization has no such project the user may add to.
     """
     try:
-        return projects.create_task(session, owner.organization_id, project_id, body.name)
+        open_only = user.role is not Role.OWNER
+        return projects.create_task(session, user.organization_id, project_id, body.name, body.description, open_only)
     except projects.ProjectNotFound:
         raise HTTPException(404, "Project not found") from None
 
 
 @router.patch("/tasks/{task_id}", response_model=TaskOut, responses=NO_TASK)
 def edit_task(
-    task_id: int, body: Changes, owner: User = Depends(require_owner), session: Session = Depends(get_session)
+    task_id: int, body: Changes, user: User = Depends(current_user), session: Session = Depends(get_session)
 ) -> Task:
-    """Rename a task, archive it or bring it back. Owner only.
+    """Rename a task, archive it or bring it back. A Member may only complete it: `{"archived": true}` (Q57).
 
     \f
     Args:
         task_id: Id of the task.
         body: The changes.
-        owner: The logged-in Owner.
+        user: The logged-in Owner or Member.
         session: Database session.
 
     Returns:
         The changed task.
 
     Raises:
-        HTTPException: 404 if the Owner's organization has no such task.
+        HTTPException: 403 if a Member asks for more than completing, 404 if the organization has no such task.
     """
+    changes = body.model_dump(exclude_none=True)
+    if user.role is not Role.OWNER and changes != {"archived": True}:
+        raise HTTPException(403, "Only an Owner can do this")
     try:
-        return projects.edit_task(session, owner.organization_id, task_id, body.model_dump(exclude_none=True))
+        return projects.edit_task(session, user.organization_id, task_id, changes)
     except projects.TaskNotFound:
         raise HTTPException(404, "Task not found") from None

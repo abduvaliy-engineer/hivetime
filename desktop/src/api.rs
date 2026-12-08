@@ -31,11 +31,19 @@ pub struct User {
 }
 
 /// A task as `GET /api/projects` shows it inside its project.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: i64,
     pub name: String,
     pub archived: bool,
+    // Optional so a cache written before these fields existed still loads.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// UTC, like `2026-12-08T11:00:00Z`.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 
 /// A project with its tasks as `GET /api/projects` shows it.
@@ -117,6 +125,32 @@ pub fn upload_entry(server_url: &str, token: &str, entry: &TimeEntry) -> Result<
         return Ok(false);
     }
     read::<serde::de::IgnoredAny>(server_url, sent).map(|_| true)
+}
+
+/// Adds a task to a project; Members may do it too (Q55). Needs the server: the task gets its id there.
+pub fn create_task(
+    server_url: &str,
+    token: &str,
+    project_id: i64,
+    name: &str,
+) -> Result<Task, ApiError> {
+    let request = agent().post(url(
+        server_url,
+        &format!("/api/projects/{project_id}/tasks"),
+    ));
+    let sent = request
+        .header("Authorization", format!("Bearer {token}"))
+        .send_json(serde_json::json!({"name": name}));
+    read(server_url, sent)
+}
+
+/// Completes a task: the server archives it, so it leaves every app's list (Q57).
+pub fn complete_task(server_url: &str, token: &str, task_id: i64) -> Result<(), ApiError> {
+    let request = agent().patch(url(server_url, &format!("/api/tasks/{task_id}")));
+    let sent = request
+        .header("Authorization", format!("Bearer {token}"))
+        .send_json(serde_json::json!({"archived": true}));
+    read::<serde::de::IgnoredAny>(server_url, sent).map(|_| ())
 }
 
 fn get<T: DeserializeOwned>(server_url: &str, path: &str, token: &str) -> Result<T, ApiError> {
@@ -352,12 +386,14 @@ mod tests {
                         Task {
                             id: 11,
                             name: "Design".into(),
-                            archived: false
+                            archived: false,
+                            ..Default::default()
                         },
                         Task {
                             id: 12,
                             name: "Old banner".into(),
-                            archived: true
+                            archived: true,
+                            ..Default::default()
                         },
                     ],
                 },
@@ -527,5 +563,51 @@ mod tests {
             login(&url, "not-an-email", "secret-pass"),
             Err(ApiError::Other("Check the email address".into()))
         );
+    }
+
+    const TASK: &str = r#"{"id": 13, "project_id": 1, "name": "Hero", "archived": false, "description": "Landing page", "created_at": "2026-12-08T11:00:00Z", "updated_at": "2026-12-08T11:05:00Z"}"#;
+
+    #[test]
+    fn create_task_posts_the_name_to_the_project() {
+        let (url, server) = fake_server("201 Created", TASK);
+        let task = create_task(&url, "tok-123", 1, "Hero").unwrap();
+        assert_eq!(task.id, 13);
+        assert_eq!(task.description.as_deref(), Some("Landing page"));
+        assert_eq!(task.updated_at.as_deref(), Some("2026-12-08T11:05:00Z"));
+        let request = server.join().unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.starts_with("POST /api/projects/1/tasks HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("Bearer tok-123"), "{head}");
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            json!({"name": "Hero"})
+        );
+    }
+
+    #[test]
+    fn complete_task_archives_it() {
+        let (url, server) = fake_server("200 OK", TASK);
+        complete_task(&url, "tok-123", 13).unwrap();
+        let request = server.join().unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.starts_with("PATCH /api/tasks/13 HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            json!({"archived": true})
+        );
+    }
+
+    #[test]
+    fn a_task_cached_before_dates_existed_still_loads() {
+        let task: Task =
+            serde_json::from_str(r#"{"id": 11, "name": "Design", "archived": false}"#).unwrap();
+        assert_eq!(task.description, None);
+        assert_eq!(task.created_at, None);
     }
 }

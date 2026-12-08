@@ -152,6 +152,40 @@ impl Store {
         Ok(())
     }
 
+    /// The Unix second the local day of `now` began, as the system clock's timezone says.
+    pub fn local_midnight(&self, now: i64) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT CAST(strftime('%s', ?1, 'unixepoch', 'localtime', 'start of day', 'utc') AS INTEGER)",
+            [now],
+            |row| row.get(0),
+        )
+    }
+
+    /// Seconds tracked today per task by the current account, the running entry counted up to `now`.
+    pub fn today_by_task(&self, now: i64) -> rusqlite::Result<std::collections::HashMap<i64, i64>> {
+        self.seconds_by_task(self.local_midnight(now)?, now)
+    }
+
+    /// Seconds per task tracked between `since` and `now` by the current account on this computer.
+    pub fn seconds_by_task(
+        &self,
+        since: i64,
+        now: i64,
+    ) -> rusqlite::Result<std::collections::HashMap<i64, i64>> {
+        let midnight = since;
+        self.conn
+            .prepare(
+                "SELECT task_id, SUM(MIN(COALESCE(stopped_at, ?2), ?2) - MAX(started_at, ?1))
+                 FROM time_entries
+                 WHERE COALESCE(stopped_at, ?2) > ?1 AND (account IS NULL OR account = ?3)
+                 GROUP BY task_id",
+            )?
+            .query_map((midnight, now, &self.account), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect()
+    }
+
     /// Replaces the cached projects and tasks with what the server sent.
     pub fn save_projects(&self, projects: &[Project]) -> rusqlite::Result<()> {
         let json = serde_json::to_string(projects)
@@ -311,11 +345,13 @@ mod tests {
                         id: 11,
                         name: "Design".into(),
                         archived: false,
+                        ..Default::default()
                     },
                     Task {
                         id: 12,
                         name: "Old banner".into(),
                         archived: true,
+                        ..Default::default()
                     },
                 ],
             },
@@ -746,5 +782,42 @@ mod tests {
         store.start(11, 1_000).unwrap();
         store.stop(1_060).unwrap();
         assert_eq!(store.unsynced().unwrap()[0].activity, Some(vec![]));
+    }
+
+    #[test]
+    fn today_adds_up_the_seconds_per_task_since_local_midnight() {
+        let store = Store::open(&db_path("today")).unwrap();
+        let now = store.local_midnight(1_796_740_000).unwrap() + 3_600;
+        // Yesterday's entry does not count; one stopped and one running entry today do.
+        store.start(11, now - 2 * 86_400).unwrap();
+        store.stop(now - 2 * 86_400 + 600).unwrap();
+        store.start(11, now - 1_800).unwrap();
+        store.stop(now - 1_200).unwrap();
+        store.start(12, now - 300).unwrap();
+        let today = store.today_by_task(now).unwrap();
+        assert_eq!(today.get(&11), Some(&600));
+        assert_eq!(today.get(&12), Some(&300));
+    }
+
+    #[test]
+    fn tracked_counts_every_day_on_this_computer() {
+        let store = Store::open(&db_path("tracked-all")).unwrap();
+        let now = store.local_midnight(1_796_740_000).unwrap() + 3_600;
+        store.start(11, now - 2 * 86_400).unwrap();
+        store.stop(now - 2 * 86_400 + 600).unwrap();
+        store.start(11, now - 300).unwrap();
+        assert_eq!(store.seconds_by_task(0, now).unwrap().get(&11), Some(&900));
+    }
+
+    #[test]
+    fn an_entry_that_began_before_midnight_counts_from_midnight() {
+        let store = Store::open(&db_path("today-midnight")).unwrap();
+        let midnight = store.local_midnight(1_796_740_000).unwrap();
+        store.start(11, midnight - 600).unwrap();
+        store.stop(midnight + 900).unwrap();
+        assert_eq!(
+            store.today_by_task(midnight + 1_000).unwrap().get(&11),
+            Some(&900)
+        );
     }
 }
