@@ -100,6 +100,9 @@
 - Q95: Fable workers on the `hivetime` kanban board write the backend PRs; Claude reviews them and merges each into `dev` once its tests pass. Overrides "Abduvaliy merges" in the handoff.
 - Q96: The open details of PR 4 and PR 6 are asked of Abduvaliy when each PR comes up.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
+- Q92: `hivetime.sh` at the repo root installs the desktop app per user by building it from source with cargo (`~/.local/bin`, a desktop entry and icon). No sudo, no prebuilt binaries.
+- Q93: Releases follow SemVer as git tags `vX.Y.Z` matching `desktop/Cargo.toml`. 0.x releases until the web dashboard ships, then 1.0.0. Steps in `docs/RELEASING.md`.
+- Q94: `hivetime.sh` commands: install [version], uninstall [--purge], update, status, version. Uninstall keeps the config and the local time entries unless `--purge`.
 - Design: HumbleBee AI website colors and fonts, see docs/DESIGN.md.
 
 ## Spike results

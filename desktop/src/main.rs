@@ -1419,6 +1419,11 @@ fn native_options() -> eframe::NativeOptions {
 }
 
 fn main() -> eframe::Result {
+    // hivetime.sh reads this to tell which release is installed.
+    if std::env::args().any(|arg| arg == "--version") {
+        println!("hivetime {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     eframe::run_native(
         "hivetime",
         native_options(),
