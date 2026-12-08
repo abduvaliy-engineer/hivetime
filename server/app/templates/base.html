@@ -5,11 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>hivetime</title>
 <link rel="icon" href="/static/logo-64.png" type="image/png">
-{# htmx drops 4xx and 5xx answers by default, which would hide the error message below. #}
-<meta name="htmx-config" content='{"responseHandling": [{"code": ".*", "swap": true}]}'>
-<script src="/static/htmx.min.js"></script>
-{# The server cannot know where the viewer is, and their day starts at their midnight. #}
-<script>document.cookie = "tz=" + Intl.DateTimeFormat().resolvedOptions().timeZone + "; path=/; max-age=31536000; samesite=lax"</script>
 <style>
   /* HumbleBee AI tokens, see docs/DESIGN.md. */
   @font-face { font-family: "Manrope"; src: url("/static/fonts/manrope.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
@@ -67,18 +62,9 @@
   .login { max-width: 22rem; margin: 10vh auto; }
 </style>
 </head>
-{# hx-boost turns every link and form below into an htmx request that swaps the page without a full reload. #}
-<body hx-boost="true">
+<body>
 <header>
   <strong class="brand"><img src="/static/logo-64.png" alt="" width="28" height="28"><span>hive<b>time</b></span></strong>
-  {% if user %}
-  <nav>
-    <a href="/dashboard" hx-boost="false">Dashboard</a>
-    <a href="/">Hours</a>
-    {% if user.role == "owner" %}<a href="/projects">Projects</a>{% endif %}
-  </nav>
-  <form method="post" action="/logout">{{ user.email }} <button>Log out</button></form>
-  {% endif %}
 </header>
 <main>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}

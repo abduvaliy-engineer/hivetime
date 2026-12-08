@@ -74,6 +74,7 @@ Timezones (Q101, Q102): no switch and no timezone picker. Every time shows on th
 - Backend: `GET /dashboard/data` (Q147) in `server/app/services/dashboard.py`, tested in `server/tests/test_web_dashboard.py`. Entries are still read on Tashkent's clock until PR 3b adds their timezone.
 - Web: `web/src/App.tsx` (sidebar, header, ME / ALL), `web/src/components/dashboard.tsx` (cards), `web/src/lib/dashboard.ts` (sums, honeycomb, Group by), tests in `web/src/lib/dashboard.test.ts`.
 - Docker: `server/Dockerfile` builds `web/` (Q149); run `docker compose up --build` in `server/`.
+- Old pages: the Jinja2 Hours and Projects pages are gone (Q150); `/` redirects to `/dashboard`, and This week rows and the Timesheet no longer link to a Time page.
 - Not yet: Running in the Timesheet and Team now (PR 6), Recent activity (screenshots), Project manager role, the person's own timezone (PR 3b). Each card shows its empty line until then.
 
 ## Open

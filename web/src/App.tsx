@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { ChartBar, Clock, FolderSimple, SignOut } from "@phosphor-icons/react"
+import { ChartBar, SignOut } from "@phosphor-icons/react"
 
 import { RecentActivity, ThisWeek, Tiles, TeamNow, Timesheet } from "@/components/dashboard"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -19,11 +19,8 @@ function range(week: string): string {
 }
 
 function Sidebar({ me }: { me: Data["me"] }) {
-  const links = [
-    { href: "/dashboard", label: "Dashboard", icon: ChartBar, here: true },
-    { href: "/", label: "Time", icon: Clock, here: false },
-    ...(me.role === "owner" ? [{ href: "/projects", label: "Projects", icon: FolderSimple, here: false }] : []),
-  ]
+  // Time, Projects and Members join here as each page ships (Q150).
+  const links = [{ href: "/dashboard", label: "Dashboard", icon: ChartBar, here: true }]
   return (
     <aside className="flex flex-col gap-6 border-b bg-sidebar p-4 md:sticky md:top-0 md:h-svh md:w-60 md:shrink-0 md:overflow-y-auto md:border-r md:border-b-0">
       <div className="flex items-center gap-2.5 px-2">
@@ -122,7 +119,7 @@ export function App() {
           <Timesheet rows={rows} everyone={all} />
         </div>
         <div className="flex flex-wrap items-start gap-4">
-          <ThisWeek pieces={pieces} today={today} everyone={all} member={!owner} city={data.city} week={data.week} />
+          <ThisWeek pieces={pieces} today={today} everyone={all} member={!owner} city={data.city} />
           {all && <TeamNow />}
         </div>
       </main>

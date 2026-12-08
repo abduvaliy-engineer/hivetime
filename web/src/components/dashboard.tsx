@@ -188,9 +188,6 @@ export function Timesheet({ rows, everyone }: { rows: SheetRow[]; everyone: bool
           </table>
         </div>
       )}
-      <a href="/" className="mt-auto self-center pt-2 text-[13px] font-semibold text-primary hover:text-[#ffc633]">
-        View daily timesheet ›
-      </a>
     </section>
   )
 }
@@ -207,7 +204,7 @@ export function TeamNow() {
   )
 }
 
-function Honeycomb({ pieces, today, everyone, week }: { pieces: Piece[]; today: number; everyone: boolean; week: string }) {
+function Honeycomb({ pieces, today, everyone }: { pieces: Piece[]; today: number; everyone: boolean }) {
   const grid = honeycomb(pieces)
   const max = Math.max(...grid.flat().map((c) => c.people))
   const nest = "calc((100cqw - 172px) / 24.5 * -0.29 + 3px)"
@@ -233,15 +230,15 @@ function Honeycomb({ pieces, today, everyone, week }: { pieces: Piece[]; today: 
           })
           const future = d > today
           return (
-            <a
+            <div
               key={d}
-              href={`/?start=${week}`}
+              role="group"
               aria-label={`${DAYS[d]}: ${
                 future
                   ? "not yet"
                   : `${hm(total)} tracked${spans.length ? ", " + spans.map(([a, b]) => `${two(a)}:00 to ${two(b)}:00`).join(", ") : ""}`
-              }. Opens the Time page.`}
-              className="flex items-center rounded-md text-muted-foreground"
+              }`}
+              className="flex items-center text-muted-foreground"
               style={d ? { marginTop: nest } : undefined}
             >
               <span className={`w-11 shrink-0 text-[13px] ${d === today ? "font-bold text-primary" : ""}`}>{DAYS[d]}</span>
@@ -269,7 +266,7 @@ function Honeycomb({ pieces, today, everyone, week }: { pieces: Piece[]; today: 
                 {d % 2 === 0 && <span className="flex-[0.5]" />}
               </span>
               <span className="w-14 text-right font-mono text-[13px] text-foreground">{future ? "" : hm(total)}</span>
-            </a>
+            </div>
           )
         })}
         <div aria-hidden="true" className="flex items-center gap-1.5 pt-3 pl-11 text-[11px] text-muted-foreground">
@@ -390,7 +387,7 @@ function GroupTable({ pieces, member, city }: { pieces: Piece[]; member: boolean
   )
 }
 
-export function ThisWeek(props: { pieces: Piece[]; today: number; everyone: boolean; member: boolean; city: string; week: string }) {
+export function ThisWeek(props: { pieces: Piece[]; today: number; everyone: boolean; member: boolean; city: string }) {
   const week = props.pieces.filter((p) => p.week === 0)
   return (
     <section aria-labelledby="tw" className={`${card} flex flex-[3_1_640px] flex-col gap-3.5 pt-4`}>
@@ -401,7 +398,7 @@ export function ThisWeek(props: { pieces: Piece[]; today: number; everyone: bool
         <Empty>No time tracked yet. People track with the hivetime desktop app.</Empty>
       ) : (
         <>
-          <Honeycomb pieces={week} today={props.today} everyone={props.everyone} week={props.week} />
+          <Honeycomb pieces={week} today={props.today} everyone={props.everyone} />
           <GroupTable pieces={week} member={props.member} city={props.city} />
         </>
       )}
