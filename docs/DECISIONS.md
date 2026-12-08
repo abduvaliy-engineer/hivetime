@@ -33,6 +33,9 @@
 - Q33: Review fixes written by Opus (not Fable) to save the user's Fable usage: #9 server, #10 desktop.
 - Q34: Merged #9, #8, #10 in that order.
 - Q35/Q36: Logo made with the ElevenLabs image API (gpt-image-2); option 1, a honeycomb cell with a clock face, in honey yellow on #111. Window icon and dashboard favicon/header.
+- Q62: `hivetime.sh` at the repo root installs the desktop app per user by building it from source with cargo (`~/.local/bin`, a desktop entry and icon). No sudo, no prebuilt binaries.
+- Q63: Releases follow SemVer as git tags `vX.Y.Z` matching `desktop/Cargo.toml`. 0.x releases until the web dashboard ships, then 1.0.0. Steps in `docs/RELEASING.md`.
+- Q64: `hivetime.sh` commands: install [version], uninstall [--purge], update, status, version. Uninstall keeps the config and the local time entries unless `--purge`.
 - Design: HumbleBee AI website colors and fonts, see docs/DESIGN.md.
 
 ## Spike results
