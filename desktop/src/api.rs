@@ -47,6 +47,16 @@ pub struct Project {
     pub tasks: Vec<Task>,
 }
 
+/// A finished time entry as `POST /api/time-entries` takes it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TimeEntry {
+    pub client_id: String,
+    pub task_id: i64,
+    /// UTC, like `2026-12-08T11:00:00Z`.
+    pub started_at: String,
+    pub stopped_at: String,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
     /// The server refused the password or the token.
@@ -75,6 +85,22 @@ pub fn me(server_url: &str, token: &str) -> Result<User, ApiError> {
 /// Lists the projects and tasks of the user's organization, archived ones included.
 pub fn projects(server_url: &str, token: &str) -> Result<Vec<Project>, ApiError> {
     get(server_url, "/api/projects", token)
+}
+
+/// Uploads a finished time entry. The server keeps one entry per `client_id`, so sending it again is safe.
+///
+/// `false` means the server will never take this entry (its task is not in the user's organization).
+pub fn upload_entry(server_url: &str, token: &str, entry: &TimeEntry) -> Result<bool, ApiError> {
+    let request = agent().post(url(server_url, "/api/time-entries"));
+    let sent = request
+        .header("Authorization", format!("Bearer {token}"))
+        .send_json(entry);
+    if let Ok(response) = &sent
+        && matches!(response.status().as_u16(), 404 | 422)
+    {
+        return Ok(false);
+    }
+    read::<serde::de::IgnoredAny>(server_url, sent).map(|_| true)
 }
 
 fn get<T: DeserializeOwned>(server_url: &str, path: &str, token: &str) -> Result<T, ApiError> {
@@ -106,7 +132,8 @@ fn read<T: DeserializeOwned>(
     let mut response =
         sent.map_err(|e| ApiError::Other(format!("Could not reach {server_url}: {e}")))?;
     match response.status().as_u16() {
-        200 => response
+        // 201 is a time entry the server did not have yet.
+        200 | 201 => response
             .body_mut()
             .read_json()
             .map_err(|e| ApiError::Other(format!("Unexpected answer: {e}"))),
@@ -357,5 +384,101 @@ mod tests {
             projects(&dead_url(), "tok-123"),
             Err(ApiError::Other(_))
         ));
+    }
+
+    const STORED: &str = r#"{"id": 7, "client_id": "3e75626a-9aaa-4395-ad52-07bf974bb1e5", "user_id": 2, "task_id": 11, "started_at": "2026-12-08T11:00:00Z", "stopped_at": "2026-12-08T11:01:00Z"}"#;
+
+    fn entry() -> TimeEntry {
+        TimeEntry {
+            client_id: "3e75626a-9aaa-4395-ad52-07bf974bb1e5".into(),
+            task_id: 11,
+            started_at: "2026-12-08T11:00:00Z".into(),
+            stopped_at: "2026-12-08T11:01:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn upload_entry_posts_the_entry_as_json() {
+        let (url, server) = fake_server("201 Created", STORED);
+        upload_entry(&url, "tok-123", &entry()).unwrap();
+        let request = server.join().unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.starts_with("POST /api/time-entries HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            json!({
+                "client_id": "3e75626a-9aaa-4395-ad52-07bf974bb1e5",
+                "task_id": 11,
+                "started_at": "2026-12-08T11:00:00Z",
+                "stopped_at": "2026-12-08T11:01:00Z",
+            })
+        );
+    }
+
+    #[test]
+    fn upload_entry_sends_the_token_as_bearer() {
+        let (url, server) = fake_server("201 Created", STORED);
+        upload_entry(&url, "tok-123", &entry()).unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("\r\nauthorization: bearer tok-123\r\n"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn upload_entry_is_done_when_the_server_created_the_entry() {
+        let (url, _server) = fake_server("201 Created", STORED);
+        assert_eq!(upload_entry(&url, "tok-123", &entry()), Ok(true));
+    }
+
+    #[test]
+    fn upload_entry_is_done_when_the_server_already_had_the_entry() {
+        let (url, _server) = fake_server("200 OK", STORED);
+        assert_eq!(upload_entry(&url, "tok-123", &entry()), Ok(true));
+    }
+
+    #[test]
+    fn upload_entry_of_a_task_outside_the_organization_is_refused() {
+        let (url, _server) = fake_server("404 Not Found", r#"{"detail": "Task not found"}"#);
+        assert_eq!(upload_entry(&url, "tok-123", &entry()), Ok(false));
+    }
+
+    #[test]
+    fn upload_entry_the_server_finds_invalid_is_refused() {
+        let (url, _server) = fake_server("422 Unprocessable Content", r#"{"detail": []}"#);
+        assert_eq!(upload_entry(&url, "tok-123", &entry()), Ok(false));
+    }
+
+    #[test]
+    fn upload_entry_with_a_rejected_token_is_unauthorized() {
+        let (url, _server) = fake_server("401 Unauthorized", r#"{"detail": "Not authenticated"}"#);
+        assert_eq!(
+            upload_entry(&url, "tok-123", &entry()),
+            Err(ApiError::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn upload_entry_reports_a_broken_server_as_an_error() {
+        let (url, _server) = fake_server("500 Internal Server Error", r#"{"detail": "boom"}"#);
+        let Err(ApiError::Other(message)) = upload_entry(&url, "tok-123", &entry()) else {
+            panic!("expected ApiError::Other");
+        };
+        assert!(message.contains("500"), "{message}");
+    }
+
+    #[test]
+    fn upload_entry_reports_an_unreachable_server() {
+        let url = dead_url();
+        let Err(ApiError::Other(message)) = upload_entry(&url, "tok-123", &entry()) else {
+            panic!("expected ApiError::Other");
+        };
+        assert!(message.contains(&url), "{message}");
     }
 }

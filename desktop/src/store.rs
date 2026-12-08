@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
-use crate::api::Project;
+use crate::api::{Project, TimeEntry};
 
 /// The time entry the timer is running on.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +59,15 @@ impl Store {
                  stopped_at INTEGER
              );",
         )?;
+        // A database made before sync has no record of what the server has.
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 0 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE time_entries ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 1;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self { conn })
     }
 
@@ -122,6 +131,38 @@ impl Store {
                 },
             )
             .optional()
+    }
+
+    /// The stopped time entries the server does not have yet, oldest first.
+    pub fn unsynced(&self) -> rusqlite::Result<Vec<TimeEntry>> {
+        // shortcut: an entry carries no user and is uploaded as whoever is logged in, add a user column once two people share one computer.
+        self.conn
+            .prepare(
+                "SELECT client_id, task_id,
+                        strftime('%Y-%m-%dT%H:%M:%SZ', started_at, 'unixepoch'),
+                        strftime('%Y-%m-%dT%H:%M:%SZ', stopped_at, 'unixepoch')
+                 FROM time_entries
+                 WHERE stopped_at IS NOT NULL AND synced = 0
+                 ORDER BY started_at",
+            )?
+            .query_map([], |row| {
+                Ok(TimeEntry {
+                    client_id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    started_at: row.get(2)?,
+                    stopped_at: row.get(3)?,
+                })
+            })?
+            .collect()
+    }
+
+    /// Records that the server has the time entry, so it is not uploaded again.
+    pub fn mark_synced(&self, client_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE time_entries SET synced = 1 WHERE client_id = ?1",
+            [client_id],
+        )?;
+        Ok(())
     }
 
     /// Every time entry, oldest first.
@@ -393,5 +434,109 @@ mod tests {
                 started_at: 1000
             })
         );
+    }
+
+    /// A store with one stopped entry per start second, each 60 seconds long.
+    fn tracked(name: &str, starts: &[i64]) -> Store {
+        let store = Store::open(&db_path(name)).unwrap();
+        for &start in starts {
+            store.start(11, start).unwrap();
+            store.stop(start + 60).unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn a_stopped_entry_waits_for_upload_with_utc_times() {
+        let store = tracked("unsynced", &[1_796_727_600]);
+        let client_id = store.entries().unwrap().remove(0).client_id;
+        assert_eq!(
+            store.unsynced().unwrap(),
+            vec![TimeEntry {
+                client_id,
+                task_id: 11,
+                started_at: "2026-12-08T11:00:00Z".into(),
+                stopped_at: "2026-12-08T11:01:00Z".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_running_entry_does_not_wait_for_upload() {
+        let store = tracked("unsynced-running", &[]);
+        store.start(11, 1000).unwrap();
+        assert_eq!(store.unsynced().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn unsynced_entries_are_listed_oldest_first() {
+        let store = tracked("unsynced-order", &[2000, 1000]);
+        let starts: Vec<_> = store
+            .unsynced()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.started_at)
+            .collect();
+        assert_eq!(starts, ["1970-01-01T00:16:40Z", "1970-01-01T00:33:20Z"]);
+    }
+
+    #[test]
+    fn a_synced_entry_no_longer_waits_for_upload() {
+        let store = tracked("synced", &[1000]);
+        let client_id = store.unsynced().unwrap().remove(0).client_id;
+        store.mark_synced(&client_id).unwrap();
+        assert_eq!(store.unsynced().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn a_synced_entry_stays_in_the_store() {
+        let store = tracked("synced-kept", &[1000]);
+        let before = store.entries().unwrap();
+        store.mark_synced(&before[0].client_id).unwrap();
+        assert_eq!(store.entries().unwrap(), before);
+    }
+
+    #[test]
+    fn mark_synced_leaves_the_other_entries_waiting() {
+        let store = tracked("synced-one", &[1000, 2000]);
+        let mut waiting = store.unsynced().unwrap();
+        store.mark_synced(&waiting.remove(0).client_id).unwrap();
+        assert_eq!(store.unsynced().unwrap(), waiting);
+    }
+
+    #[test]
+    fn what_is_synced_survives_a_reopen() {
+        let path = db_path("synced-reopen");
+        let store = Store::open(&path).unwrap();
+        for start in [1000, 2000] {
+            store.start(11, start).unwrap();
+            store.stop(start + 60).unwrap();
+        }
+        let mut waiting = store.unsynced().unwrap();
+        store.mark_synced(&waiting.remove(0).client_id).unwrap();
+        drop(store);
+        assert_eq!(Store::open(&path).unwrap().unsynced().unwrap(), waiting);
+    }
+
+    #[test]
+    fn entries_of_a_database_from_before_sync_wait_for_upload() {
+        let path = db_path("before-sync");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // The table as the timer PR made it, with no record of what is synced.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE time_entries (
+                     client_id TEXT PRIMARY KEY,
+                     task_id INTEGER NOT NULL,
+                     started_at INTEGER NOT NULL,
+                     stopped_at INTEGER
+                 );
+                 INSERT INTO time_entries VALUES ('3e75626a-9aaa-4395-ad52-07bf974bb1e5', 11, 1000, 1060);",
+            )
+            .unwrap();
+        let waiting = Store::open(&path).unwrap().unsynced().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].client_id, "3e75626a-9aaa-4395-ad52-07bf974bb1e5");
     }
 }
