@@ -1253,14 +1253,29 @@ fn icon_button(
     label: &str,
 ) -> egui::Response {
     let fade = if enabled { 1.0 } else { 0.4 };
-    let button = egui::Button::new("")
-        .fill(fill.gamma_multiply(fade))
-        .stroke(egui::Stroke::new(1.0_f32, stroke.gamma_multiply(fade)))
-        // About a quarter of the side: a soft square, 10 px on the 44 px timer button.
-        .corner_radius((size * 0.23).round() as u8)
-        .min_size(egui::vec2(size, size));
-    let response = ui.add_enabled(enabled, button).on_hover_text(label);
+    // Allocated at an exact size: egui's Button stretches to its minimum height and padding.
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), sense);
+    let response = response.on_hover_text(label);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    // About a quarter of the side: a soft square, 10 px on the 44 px timer button.
+    let radius = (size * 0.23).round() as u8;
+    let lift = if enabled && response.hovered() {
+        1.15
+    } else {
+        1.0
+    };
+    ui.painter().rect(
+        rect,
+        radius,
+        fill.gamma_multiply(fade * lift),
+        egui::Stroke::new(1.0_f32, stroke.gamma_multiply(fade)),
+        egui::StrokeKind::Inside,
+    );
     let (c, h) = (response.rect.center(), size * 0.16);
     let color = glyph.gamma_multiply(fade);
     let painter = ui.painter();
@@ -1290,7 +1305,7 @@ fn icon_button(
     if response.has_focus() {
         painter.rect_stroke(
             response.rect.expand(2.0),
-            (size * 0.23).round() as u8 + 2,
+            radius + 2,
             egui::Stroke::new(1.0_f32, theme::FG),
             egui::StrokeKind::Outside,
         );
