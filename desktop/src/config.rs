@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub server_url: String,
     pub token: Option<String>,
+    /// Email of the logged-in account, so time entries are uploaded only under it.
+    pub account: Option<String>,
 }
 
 impl Default for Config {
@@ -20,6 +22,7 @@ impl Default for Config {
         Self {
             server_url: "http://100.100.2.30:8300".into(),
             token: None,
+            account: None,
         }
     }
 }
@@ -34,15 +37,25 @@ impl Config {
     }
 
     /// Writes the config so only the current user can read the token.
+    ///
+    /// The text goes to a temporary file created 0600 that then replaces the old one,
+    /// so a crash mid-write never leaves a half file that would lose the token.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let mut file = fs::File::create(path)?;
-        // Narrowed before the token is written, and also when the file already existed.
+        let temp = path.with_extension("json.tmp");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&temp)?;
+        // A leftover temp file from a crash may still carry wider bits.
         #[cfg(unix)]
         file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-        file.write_all(serde_json::to_string_pretty(self)?.as_bytes())
+        file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
     }
 }
 

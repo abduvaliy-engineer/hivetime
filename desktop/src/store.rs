@@ -28,6 +28,8 @@ pub struct Entry {
 
 pub struct Store {
     conn: Connection,
+    /// Email of the logged-in account: new entries are stamped with it and only its entries are uploaded.
+    account: Option<String>,
 }
 
 /// Where the database lives, `~/.local/share/hivetime/hivetime.db` on Linux.
@@ -46,6 +48,12 @@ impl Store {
             let _ = fs::create_dir_all(dir);
         }
         let conn = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Same as the config: the times and task names are the user's own.
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
         // shortcut: the projects are kept as the server's JSON in one row, use tables once a query has to join them.
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects_cache (
@@ -68,7 +76,30 @@ impl Store {
                  COMMIT;",
             )?;
         }
-        Ok(Self { conn })
+        // Entries made before accounts were recorded keep a NULL account and go to whoever logs in next.
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 1 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE time_entries ADD COLUMN account TEXT;
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
+        Ok(Self {
+            conn,
+            account: None,
+        })
+    }
+
+    /// Sets the account new entries belong to and whose entries are uploaded.
+    pub fn set_account(&mut self, account: Option<&str>) {
+        self.account = account.map(Into::into);
+    }
+
+    /// Forgets the cached projects, which belong to the account that logged out.
+    pub fn clear_projects(&self) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM projects_cache", [])?;
+        Ok(())
     }
 
     /// Replaces the cached projects and tasks with what the server sent.
@@ -98,8 +129,8 @@ impl Store {
     pub fn start(&self, task_id: i64, now: i64) -> rusqlite::Result<Running> {
         self.stop(now)?;
         self.conn.execute(
-            "INSERT INTO time_entries (client_id, task_id, started_at) VALUES (?1, ?2, ?3)",
-            (Uuid::new_v4().to_string(), task_id, now),
+            "INSERT INTO time_entries (client_id, task_id, started_at, account) VALUES (?1, ?2, ?3, ?4)",
+            (Uuid::new_v4().to_string(), task_id, now, &self.account),
         )?;
         Ok(Running {
             task_id,
@@ -133,9 +164,8 @@ impl Store {
             .optional()
     }
 
-    /// The stopped time entries the server does not have yet, oldest first.
+    /// The stopped time entries of the current account the server does not have yet, oldest first.
     pub fn unsynced(&self) -> rusqlite::Result<Vec<TimeEntry>> {
-        // shortcut: an entry carries no user and is uploaded as whoever is logged in, add a user column once two people share one computer.
         self.conn
             .prepare(
                 "SELECT client_id, task_id,
@@ -143,9 +173,10 @@ impl Store {
                         strftime('%Y-%m-%dT%H:%M:%SZ', stopped_at, 'unixepoch')
                  FROM time_entries
                  WHERE stopped_at IS NOT NULL AND synced = 0
+                   AND (account IS NULL OR account = ?1)
                  ORDER BY started_at",
             )?
-            .query_map([], |row| {
+            .query_map([&self.account], |row| {
                 Ok(TimeEntry {
                     client_id: row.get(0)?,
                     task_id: row.get(1)?,

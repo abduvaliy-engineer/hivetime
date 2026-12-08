@@ -3,6 +3,7 @@
 mod api;
 mod config;
 mod store;
+mod theme;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -47,9 +48,11 @@ struct App {
 
 impl App {
     fn new(config_path: PathBuf, store_path: PathBuf) -> rusqlite::Result<Self> {
-        let store = Store::open(&store_path)?;
+        let mut store = Store::open(&store_path)?;
+        let config = Config::load(&config_path);
+        store.set_account(config.account.as_deref());
         Ok(Self {
-            config: Config::load(&config_path),
+            config,
             config_path,
             email: String::new(),
             password: String::new(),
@@ -58,7 +61,7 @@ impl App {
             projects: store.projects()?,
             project: None,
             task: None,
-            // shortcut: an entry left running by a crash goes on and counts the time the app was down, end it at a last-seen time once idle detection (phase 2) records one.
+            // shortcut: an entry left running by a crash, or while the laptop sleeps, goes on and counts that time; end it at a last-seen time once idle detection (phase 2) records one.
             running: store.running()?,
             store,
             pending: None,
@@ -160,8 +163,18 @@ impl App {
     fn log_out(&mut self) {
         // The time tracked so far belongs to the user who is leaving.
         self.stop_timer(now());
+        // An answer still on its way belongs to the old login.
+        self.pending = None;
         self.config.token = None;
+        self.config.account = None;
+        self.store.set_account(None);
         self.user = None;
+        self.projects.clear();
+        self.project = None;
+        self.task = None;
+        if let Err(e) = self.store.clear_projects() {
+            self.message = format!("Could not clear the projects: {e}");
+        }
         self.save();
     }
 
@@ -186,6 +199,11 @@ impl App {
             Reply::Me(Ok(user)) => {
                 // The server answers again, so an older "could not reach" no longer holds.
                 self.message.clear();
+                if self.config.account.as_deref() != Some(user.email.as_str()) {
+                    self.config.account = Some(user.email.clone());
+                    self.store.set_account(Some(&user.email));
+                    self.save();
+                }
                 self.user = Some(user);
                 self.request_as_user(ctx, |url, token| Reply::Projects(api::projects(url, token)));
             }
@@ -270,7 +288,13 @@ impl App {
     fn timer(&mut self, ui: &mut egui::Ui) {
         if let Some(running) = &self.running {
             ui.label(self.task_label(running.task_id));
-            ui.heading(clock(now() - running.started_at));
+            // The one bold element of the window: the running clock in honey yellow.
+            ui.label(
+                egui::RichText::new(clock(now() - running.started_at))
+                    .monospace()
+                    .size(40.0)
+                    .color(theme::PRIMARY),
+            );
             // The clock on screen moves once a second.
             ui.ctx().request_repaint_after(Duration::from_secs(1));
             if ui.button("Stop").clicked() {
@@ -297,7 +321,13 @@ impl App {
                 }
             }
         });
-        let start = ui.add_enabled(self.task.is_some(), egui::Button::new("Start"));
+        let label = egui::RichText::new("Start")
+            .strong()
+            .color(theme::PRIMARY_FG);
+        let start = ui.add_enabled(
+            self.task.is_some(),
+            egui::Button::new(label).fill(theme::PRIMARY),
+        );
         if start.clicked() {
             self.start_timer(now());
         }
@@ -362,7 +392,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "hivetime",
         options,
-        Box::new(|_cc| Ok(Box::new(App::new(config::path(), store::path())?))),
+        Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(App::new(config::path(), store::path())?))
+        }),
     )
 }
 
@@ -904,7 +937,10 @@ mod tests {
         theme::apply(&ctx);
         let visuals = ctx.style().visuals.clone();
         assert!(visuals.dark_mode);
-        assert_eq!(visuals.panel_fill, egui::Color32::from_rgb(0x11, 0x11, 0x11));
+        assert_eq!(
+            visuals.panel_fill,
+            egui::Color32::from_rgb(0x11, 0x11, 0x11)
+        );
         assert_eq!(visuals.selection.bg_fill, theme::PRIMARY);
         assert_eq!(theme::PRIMARY, egui::Color32::from_rgb(0xff, 0xb9, 0x02));
     }
