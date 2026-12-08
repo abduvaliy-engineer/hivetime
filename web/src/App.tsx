@@ -46,13 +46,19 @@ function range(week: string): string {
 
 function AppSidebar({ me }: { me: Data["me"] }) {
   return (
-    <Sidebar>
+    <Sidebar collapsible="icon">
       <SidebarHeader>
-        <div className="flex items-center gap-2.5 px-2 py-1.5">
-          <img src={logo} alt="" className="size-7" />
-          <span className="text-base">
+        {/* Collapsed to icons the toggle stays here, so the sidebar can always be opened again. */}
+        <div className="flex items-center gap-2.5 px-2 py-1.5 group-data-[collapsible=icon]:px-0">
+          <img
+            src={logo}
+            alt=""
+            className="size-7 group-data-[collapsible=icon]:hidden"
+          />
+          <span className="text-base group-data-[collapsible=icon]:hidden">
             hive<b className="text-primary">time</b>
           </span>
+          <SidebarTrigger className="ml-auto group-data-[collapsible=icon]:ml-0" />
         </div>
       </SidebarHeader>
       <SidebarContent>
@@ -64,6 +70,7 @@ function AppSidebar({ me }: { me: Data["me"] }) {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   isActive
+                  tooltip="Dashboard"
                   render={<a href="/dashboard" aria-current="page" />}
                 >
                   <ChartBar weight="fill" />
@@ -78,10 +85,10 @@ function AppSidebar({ me }: { me: Data["me"] }) {
         <form
           method="post"
           action="/logout"
-          className="flex items-center justify-between gap-2 px-2"
+          className="flex items-center justify-between gap-2 px-2 group-data-[collapsible=icon]:px-0"
         >
           <span
-            className="min-w-0 truncate text-xs text-muted-foreground"
+            className="min-w-0 truncate text-xs text-muted-foreground group-data-[collapsible=icon]:hidden"
             title={me.email}
           >
             {me.email}
@@ -152,10 +159,11 @@ export function App() {
         <AppSidebar me={data.me} />
         <SidebarInset>
           <header className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4">
-            <SidebarTrigger className="-ml-1" />
+            {/* On phones the sidebar is a drawer, so its toggle lives in this bar. */}
+            <SidebarTrigger className="-ml-1 md:hidden" />
             <Separator
               orientation="vertical"
-              className="mr-1 data-vertical:h-4"
+              className="mr-1 md:hidden data-vertical:h-4"
             />
             <h1 className="m-0 text-sm font-medium">Dashboard</h1>
             <span className="text-xs text-muted-foreground">
