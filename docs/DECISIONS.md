@@ -128,6 +128,7 @@
 - Q131: No streak and no consistency numbers.
 - Q132: Cells are hover-only (tooltip "Tue 17:00 to 18:00 · 23 min · task"); each row is one link whose label gives the day's hours and tracked spans in words.
 - Q133: Built on the demo board with real hours.
+- Q135: This week's honeycomb rows show only the day name (Mon to Sun), no dates. The honeycomb and Timesheet fit their cards without scrolling at desktop widths; where a narrow screen still scrolls, the scrollbar is thin and dark.
 - Backend PR order: 1 Postgres + test switch + 4 workers; 2 copy command; 3 list limits + indexes; 3b entry timezone; 4 totals; 5 load test; 6 running entries + last seen; 7a project members + Everyone; 7b Project manager rights; 8 desktop sends at Start.
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
