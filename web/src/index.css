@@ -98,9 +98,8 @@
     }
 }
 
-/* Thin dark scrollbars wherever a narrow screen still scrolls sideways (Q135). */
-.scroll-x {
-  overflow-x: auto;
+/* Thin dark scrollbars everywhere (Q135). */
+* {
   scrollbar-width: thin;
   scrollbar-color: #ffffff2e transparent;
 }
