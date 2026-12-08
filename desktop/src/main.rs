@@ -816,22 +816,39 @@ impl App {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
                 ui.spacing_mut().item_spacing.x = 20.0;
+                let mut underlined = None;
                 for (label, completed) in [
                     ("Completed".to_string(), true),
                     (format!("Open {open}"), false),
                 ] {
-                    if tab(ui, &label, self.show_completed == completed).clicked() {
+                    let picked = self.show_completed == completed;
+                    let response = tab(ui, &label, picked);
+                    if response.clicked() {
                         self.show_completed = completed;
                     }
+                    if picked || response.has_focus() {
+                        underlined = Some(response.rect.x_range());
+                    }
                 }
-            });
+                underlined
+            })
+            .inner
         });
+        // The picked tab's underline lies on the header line itself, as in the design.
         let line = header.response.rect;
-        ui.painter().hline(
+        let painter = ui.painter();
+        painter.hline(
             line.x_range(),
             line.bottom(),
             egui::Stroke::new(1.0_f32, theme::BORDER),
         );
+        if let Some(x_range) = header.inner {
+            painter.hline(
+                x_range,
+                line.bottom(),
+                egui::Stroke::new(1.0_f32, theme::FG),
+            );
+        }
         ui.add_space(20.0);
         let busy = self.pending.is_some();
         if !self.show_completed {
@@ -1207,23 +1224,13 @@ fn filled_button(label: &str, height: f32) -> egui::Button<'static> {
         .min_size(egui::vec2(0.0, height))
 }
 
-/// A text tab with a line under it while picked.
+/// A text tab; the caller draws the underline of the picked one on the header line.
 fn tab(ui: &mut egui::Ui, label: &str, picked: bool) -> egui::Response {
     let color = if picked { theme::FG } else { theme::MUTED };
     let button = egui::Button::new(egui::RichText::new(label).size(13.0).color(color))
         .frame(false)
         .min_size(egui::vec2(0.0, 40.0));
-    let response = ui.add(button);
-    if picked || response.has_focus() {
-        // One pixel above the header line, which is drawn after the tabs.
-        let rect = response.rect;
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom() - 1.0,
-            egui::Stroke::new(1.0_f32, theme::FG),
-        );
-    }
-    response
+    ui.add(button)
 }
 
 /// The icon drawn on a timer button.
