@@ -35,3 +35,9 @@ def test_openapi_spec_lists_the_time_entry_paths(client):
     spec = client.get("/openapi.json").json()
 
     assert {"/api/time-entries", "/api/time-entries/{entry_id}"} <= set(spec["paths"])
+
+
+def test_openapi_spec_leaves_out_the_dashboard_pages(client):
+    spec = client.get("/openapi.json").json()
+
+    assert all(path == "/health" or path.startswith("/api/") for path in spec["paths"])
