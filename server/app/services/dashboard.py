@@ -5,8 +5,8 @@ from datetime import date, datetime, time, timedelta, tzinfo
 
 from sqlalchemy.orm import Session
 
-from app.models import TimeEntry, TimeEntryChange, User, active_seconds
-from app.services import time_entries
+from app.models import BLOCK, Screenshot, TimeEntry, TimeEntryChange, User, active_seconds
+from app.services import screenshots, time_entries
 
 
 def label(user: User) -> str:
@@ -110,3 +110,21 @@ def week_of_hours(
                 day_start = datetime.combine(day, time(), timezone)
                 stats.active += active_seconds(entry, day_start, day_start + timedelta(days=1))
     return entries, days, time_entries.list_changes(session, user, start, stop)
+
+
+def block_percent(shot: Screenshot) -> int | None:
+    """Activity % of the 10-minute block a screenshot was taken in.
+
+    Args:
+        shot: The screenshot, with its entry and the entry's activity loaded.
+
+    Returns:
+        0 to 100 of the seconds the entry tracked in that block, or None when the app could not measure input.
+    """
+    entry = shot.entry
+    start = screenshots.block_start(shot.taken_at)
+    tracked = (min(start + BLOCK, entry.stopped_at) - max(start, entry.started_at)).total_seconds()
+    # A screenshot taken in the very second its entry stops on a block edge has no tracked time in its block.
+    if not entry.activity_known or tracked <= 0:
+        return None
+    return round(100 * active_seconds(entry, start, start + BLOCK) / tracked)
