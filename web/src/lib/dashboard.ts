@@ -122,3 +122,19 @@ export function change(now: number, before: number, show: (n: number) => string)
   const d = now - before
   return d >= 0 ? { text: `▲ ${show(d)}`, up: true } : { text: `▼ ${show(-d)}`, up: false }
 }
+
+export type TaskRow = { name: string; project: string; seconds: number; lastDay: number }
+
+// My tasks on the ME view (Q161): one row per task tracked, longest first.
+export function taskRows(pieces: Piece[]): TaskRow[] {
+  const rows = new Map<string, TaskRow>()
+  for (const p of pieces) {
+    const name = taskName(p.task)
+    const id = `${p.project}|${name}`
+    const row = rows.get(id) ?? { name, project: p.project, seconds: 0, lastDay: p.day }
+    row.seconds += p.tracked
+    row.lastDay = Math.max(row.lastDay, p.day)
+    rows.set(id, row)
+  }
+  return [...rows.values()].sort((a, b) => b.seconds - a.seconds)
+}

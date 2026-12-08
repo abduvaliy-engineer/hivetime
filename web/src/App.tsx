@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
-import { ChartBar, SignOut } from "@phosphor-icons/react"
+import { SidebarIcon, SignOut, SquaresFour } from "@phosphor-icons/react"
 
 import {
+  MyTasks,
   RecentActivity,
   ThisWeek,
   Tiles,
@@ -15,7 +16,6 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
@@ -23,6 +23,7 @@ import {
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -45,25 +46,43 @@ function range(week: string): string {
 }
 
 function AppSidebar({ me }: { me: Data["me"] }) {
+  const { state, isMobile, toggleSidebar } = useSidebar()
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
-        {/* Collapsed to icons the toggle stays here, so the sidebar can always be opened again. */}
-        <div className="flex items-center gap-2.5 px-2 py-1.5 group-data-[collapsible=icon]:px-0">
-          <img
-            src={logo}
-            alt=""
-            className="size-7 group-data-[collapsible=icon]:hidden"
-          />
-          <span className="text-base group-data-[collapsible=icon]:hidden">
-            hive<b className="text-primary">time</b>
-          </span>
-          <SidebarTrigger className="ml-auto group-data-[collapsible=icon]:ml-0" />
-        </div>
+        {state === "collapsed" && !isMobile ? (
+          // Collapsed, the logo is the way back: it turns into the toggle on hover or focus (Q152).
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-label="Open sidebar"
+            title="Open sidebar"
+            className="group/logo grid size-8 place-items-center rounded-md hover:bg-sidebar-accent focus-visible:bg-sidebar-accent"
+          >
+            <img
+              src={logo}
+              alt=""
+              className="size-7 group-hover/logo:hidden group-focus-visible/logo:hidden"
+            />
+            <SidebarIcon className="hidden size-4 group-hover/logo:block group-focus-visible/logo:block" />
+          </button>
+        ) : (
+          <div className="flex items-center gap-2.5 px-2 py-1.5">
+            <img src={logo} alt="" className="size-8" />
+            <span className="flex min-w-0 flex-col leading-tight">
+              <span className="text-base">
+                hive<b className="text-primary">time</b>
+              </span>
+              <span className="truncate text-xs text-muted-foreground">
+                {me.organization}
+              </span>
+            </span>
+            <SidebarTrigger className="ml-auto" />
+          </div>
+        )}
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel>{me.organization}</SidebarGroupLabel>
           {/* Time, Projects and Members join here as each page ships (Q150). */}
           <nav aria-label="Pages">
             <SidebarMenu>
@@ -73,7 +92,7 @@ function AppSidebar({ me }: { me: Data["me"] }) {
                   tooltip="Dashboard"
                   render={<a href="/dashboard" aria-current="page" />}
                 >
-                  <ChartBar weight="fill" />
+                  <SquaresFour className="text-primary" />
                   <span>Dashboard</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -158,31 +177,33 @@ export function App() {
       <SidebarProvider>
         <AppSidebar me={data.me} />
         <SidebarInset>
-          <header className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4">
-            {/* On phones the sidebar is a drawer, so its toggle lives in this bar. */}
-            <SidebarTrigger className="-ml-1 md:hidden" />
-            <Separator
-              orientation="vertical"
-              className="mr-1 md:hidden data-vertical:h-4"
-            />
-            <h1 className="m-0 text-sm font-medium">Dashboard</h1>
-            <span className="text-xs text-muted-foreground">
-              {range(data.week)}
+          {/* On phones the sidebar is a drawer, so its toggle gets a slim bar of its own (Q157). */}
+          <div className="sticky top-0 z-10 flex h-12 items-center gap-2 border-b bg-background px-4 md:hidden">
+            <SidebarTrigger className="-ml-1" />
+            <Separator orientation="vertical" className="data-vertical:h-4" />
+            <span className="text-sm">
+              hive<b className="text-primary">time</b>
             </span>
-            {owner && (
-              <Tabs
-                className="ml-auto"
-                value={everyone ? "all" : "me"}
-                onValueChange={(v) => setEveryone(v === "all")}
-              >
-                <TabsList aria-label="Whose time">
-                  <TabsTrigger value="me">Me</TabsTrigger>
-                  <TabsTrigger value="all">All</TabsTrigger>
-                </TabsList>
-              </Tabs>
-            )}
-          </header>
+          </div>
           <div className="flex min-w-0 flex-1 flex-col gap-4 p-4 md:p-6">
+            <header className="flex flex-col gap-1">
+              <h1 className="m-0 text-2xl font-semibold">Dashboard</h1>
+              <p className="m-0 text-sm text-muted-foreground">
+                {range(data.week)}
+              </p>
+              {owner && (
+                <Tabs
+                  className="mt-3"
+                  value={everyone ? "all" : "me"}
+                  onValueChange={(v) => setEveryone(v === "all")}
+                >
+                  <TabsList variant="line" aria-label="Whose time">
+                    <TabsTrigger value="me">ME</TabsTrigger>
+                    <TabsTrigger value="all">ALL</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              )}
+            </header>
             <Tiles pieces={pieces} today={today} />
             <div className="grid gap-4 lg:grid-cols-2">
               <RecentActivity />
@@ -196,7 +217,7 @@ export function App() {
                 member={!owner}
                 city={data.city}
               />
-              {all && <TeamNow />}
+              {all ? <TeamNow /> : <MyTasks pieces={pieces} />}
             </div>
           </div>
         </SidebarInset>

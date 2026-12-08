@@ -42,6 +42,7 @@ import {
   level,
   sum,
   taskName,
+  taskRows,
   type GroupKey,
   type Piece,
   type SheetRow,
@@ -76,7 +77,7 @@ function Spark({
   const max = Math.max(1, ...values.map((v) => v ?? 0))
   const pts = values
     .map((v, i) =>
-      i <= upTo && v !== null ? `${(i * 100) / 6},${38 - (v / max) * 34}` : null
+      i <= upTo && v !== null ? [(i * 100) / 6, 38 - (v / max) * 34] : null
     )
     .filter((p) => p !== null)
   return (
@@ -96,7 +97,7 @@ function Spark({
         vectorEffect="non-scaling-stroke"
       />
       <polyline
-        points={pts.join(" ")}
+        points={pts.map((p) => p.join(",")).join(" ")}
         fill="none"
         stroke="#ffb902"
         strokeWidth="2"
@@ -104,6 +105,20 @@ function Spark({
         strokeLinecap="round"
         vectorEffect="non-scaling-stroke"
       />
+      {/* Round-capped zero-length lines stay round while the chart stretches (Q154). */}
+      {pts.map(([x, y]) => (
+        <line
+          key={x}
+          x1={x}
+          y1={y}
+          x2={x}
+          y2={y}
+          stroke="#ffb902"
+          strokeWidth="6"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      ))}
     </svg>
   )
 }
@@ -151,28 +166,27 @@ export function Tiles({ pieces, today }: { pieces: Piece[]; today: number }) {
             <CardTitle className="font-mono text-2xl font-normal tabular-nums">
               {t.value}
             </CardTitle>
-            <CardAction>
-              {t.change.up === null ? (
-                <Badge variant="outline" className="text-muted-foreground">
-                  No time last week
-                </Badge>
-              ) : (
-                <Badge
-                  variant="outline"
-                  className={
-                    t.change.up ? "text-primary" : "text-muted-foreground"
-                  }
-                  aria-label={`${t.change.up ? "Up" : "Down"} ${t.change.text.slice(2)} from last week`}
-                >
-                  {t.change.up ? (
-                    <TrendUp data-icon="inline-start" />
-                  ) : (
-                    <TrendDown data-icon="inline-start" />
-                  )}
-                  {t.change.text.slice(2)}
-                </Badge>
-              )}
-            </CardAction>
+            {/* Nothing to compare with when last week is empty (Q155). */}
+            {t.change.up !== null && (
+              <CardAction>
+                {
+                  <Badge
+                    variant="outline"
+                    className={
+                      t.change.up ? "text-primary" : "text-muted-foreground"
+                    }
+                    aria-label={`${t.change.up ? "Up" : "Down"} ${t.change.text.slice(2)} from last week`}
+                  >
+                    {t.change.up ? (
+                      <TrendUp data-icon="inline-start" />
+                    ) : (
+                      <TrendDown data-icon="inline-start" />
+                    )}
+                    {t.change.text.slice(2)}
+                  </Badge>
+                }
+              </CardAction>
+            )}
           </CardHeader>
           <CardContent>
             <Spark
@@ -293,6 +307,42 @@ export function TeamNow() {
   )
 }
 
+export function MyTasks({ pieces }: { pieces: Piece[] }) {
+  const rows = taskRows(pieces.filter((p) => p.week === 0))
+  return (
+    <Card className="flex-[1_1_240px]">
+      <CardHeader>
+        <CardTitle>My tasks</CardTitle>
+        <CardDescription>What you worked on this week</CardDescription>
+      </CardHeader>
+      <CardContent className="px-0">
+        {rows.length === 0 ? (
+          <Empty>No tasks tracked this week.</Empty>
+        ) : (
+          <ul className="m-0 flex list-none flex-col p-0">
+            {rows.map((r) => (
+              <li
+                key={`${r.project}|${r.name}`}
+                className="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-b-0"
+              >
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate font-medium" title={r.name}>
+                    {r.name}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {r.project} · last {DAYS[r.lastDay]}
+                  </span>
+                </span>
+                <span className="font-mono">{hms(r.seconds)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 function Honeycomb({
   pieces,
   today,
@@ -307,7 +357,11 @@ function Honeycomb({
   const nest = "calc((100cqw - 172px) / 24.5 * -0.29 + 3px)"
   return (
     <div className="overflow-x-auto px-4">
-      <div className="min-w-[600px]" style={{ containerType: "inline-size" }}>
+      {/* About 28px per hexagon at most, so the week stays compact on wide screens (Q163). */}
+      <div
+        className="max-w-[860px] min-w-[600px]"
+        style={{ containerType: "inline-size" }}
+      >
         <div aria-hidden="true" className="mr-14 mb-1 ml-11 flex gap-[3px]">
           {Array.from({ length: 24 }, (_, h) => (
             <span

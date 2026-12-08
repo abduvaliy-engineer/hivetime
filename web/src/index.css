@@ -108,7 +108,3 @@
   clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
 }
 
-:focus-visible {
-  outline: 2px solid #ffb902;
-  outline-offset: 2px;
-}
