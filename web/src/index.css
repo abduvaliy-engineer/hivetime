@@ -1,0 +1,115 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/manrope";
+@import "@fontsource/ibm-plex-mono/400.css";
+
+
+:root {
+    /* HumbleBee tokens from docs/DESIGN.md; dark only. */
+    color-scheme: dark;
+    --background: #111111;
+    --foreground: #f1f1f1;
+    --card: #171717;
+    --card-foreground: #f1f1f1;
+    --popover: #171717;
+    --popover-foreground: #f1f1f1;
+    --primary: #ffb902;
+    --primary-foreground: #111111;
+    --secondary: #1d1d1d;
+    --secondary-foreground: #f1f1f1;
+    --muted: #1d1d1d;
+    --muted-foreground: #a1a1a1;
+    --accent: #1d1d1d;
+    --accent-foreground: #f1f1f1;
+    --destructive: #ff6b5a;
+    --border: #ffffff21;
+    --input: #ffffff21;
+    --ring: #ffb902;
+    --chart-1: #ffb902;
+    --chart-2: #cd8900;
+    --chart-3: #ffb902bf;
+    --chart-4: #ffb90280;
+    --chart-5: #ffb90240;
+    --radius: 0.625rem;
+    --sidebar: #0c0c0c;
+    --sidebar-foreground: #f1f1f1;
+    --sidebar-primary: #ffb902;
+    --sidebar-primary-foreground: #111111;
+    --sidebar-accent: #1d1d1d;
+    --sidebar-accent-foreground: #f1f1f1;
+    --sidebar-border: #ffffff21;
+    --sidebar-ring: #ffb902;
+}
+
+@theme inline {
+    --font-sans: 'Manrope Variable', system-ui, sans-serif;
+    --font-heading: 'Manrope Variable', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  html {
+    @apply font-sans;
+    }
+}
+
+/* Thin dark scrollbars wherever a narrow screen still scrolls sideways (Q135). */
+.scroll-x {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff2e transparent;
+}
+
+.hex {
+  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+}
+
+:focus-visible {
+  outline: 2px solid #ffb902;
+  outline-offset: 2px;
+}
