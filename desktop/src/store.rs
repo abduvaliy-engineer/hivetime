@@ -163,7 +163,16 @@ impl Store {
 
     /// Seconds tracked today per task by the current account, the running entry counted up to `now`.
     pub fn today_by_task(&self, now: i64) -> rusqlite::Result<std::collections::HashMap<i64, i64>> {
-        let midnight = self.local_midnight(now)?;
+        self.seconds_by_task(self.local_midnight(now)?, now)
+    }
+
+    /// Seconds per task tracked between `since` and `now` by the current account on this computer.
+    pub fn seconds_by_task(
+        &self,
+        since: i64,
+        now: i64,
+    ) -> rusqlite::Result<std::collections::HashMap<i64, i64>> {
+        let midnight = since;
         self.conn
             .prepare(
                 "SELECT task_id, SUM(MIN(COALESCE(stopped_at, ?2), ?2) - MAX(started_at, ?1))
