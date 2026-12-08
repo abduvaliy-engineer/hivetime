@@ -15,13 +15,14 @@ from app.db import get_session
 from app.dependencies import dashboard_owner, dashboard_user
 from app.models import User
 from app.routers.projects import Changes, NewName
-from app.routers.time_entries import BAD_TIMES
+from app.routers.time_entries import BAD_TIMES, Reason
 from app.services import auth, dashboard, projects, time_entries
 
 # Pages are for people. The OpenAPI spec stays the contract with the desktop app.
 router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=Path(__file__).parent.parent / "templates")
 templates.env.filters["hours"] = lambda seconds: f"{int(seconds) // 3600}:{int(seconds) % 3600 // 60:02d}"
+templates.env.filters["person"] = dashboard.label
 
 
 def viewer_timezone(tz: Annotated[str, Cookie()] = "UTC") -> ZoneInfo:
@@ -107,7 +108,7 @@ def login(
             request, "login.html", {"error": "Invalid email or password"}, status_code=401
         )
     response = RedirectResponse("/", 303)
-    # shortcut: SameSite=Lax is the only CSRF guard and the cookie is not Secure (plain HTTP on the tailnet), add a CSRF token and Secure once the dashboard is served over HTTPS or beyond the tailnet.
+    # shortcut: the cookie is not Secure (plain HTTP on the tailnet); set Secure once the dashboard is served over HTTPS. CSRF: SameSite=Lax plus the Origin check in main.py.
     response.set_cookie("token", token, max_age=30 * 24 * 3600, httponly=True, samesite="lax")
     return response
 
@@ -151,7 +152,7 @@ def hours_page(
         The hours page.
     """
     first_day = start or datetime.now(timezone).date() - timedelta(days=6)
-    entries, seconds = dashboard.week_of_hours(session, user, first_day, timezone)
+    entries, seconds, changes = dashboard.week_of_hours(session, user, first_day, timezone)
     context = {
         "user": user,
         "timezone": timezone,
@@ -160,6 +161,7 @@ def hours_page(
         "next": first_day + timedelta(days=7),
         "entries": entries,
         "seconds": seconds,
+        "changes": changes,
     }
     return templates.TemplateResponse(request, "hours.html", context)
 
@@ -171,11 +173,12 @@ def edit_entry(
     started_at: Annotated[NaiveDatetime, Form()],
     stopped_at: Annotated[NaiveDatetime, Form()],
     timezone: Annotated[str, Form()],
+    reason: Annotated[Reason, Form()],
     start: date | None = None,
     user: User = Depends(dashboard_user),
     session: Session = Depends(get_session),
 ) -> Response:
-    """Change the start and stop of a time entry the user can see.
+    """Change the start and stop of a time entry the user can see, with a reason for the history.
 
     Args:
         request: The incoming request.
@@ -183,6 +186,7 @@ def edit_entry(
         started_at: New start, as wall-clock time in `timezone`.
         stopped_at: New stop, as wall-clock time in `timezone`.
         timezone: Timezone the page showed the times in. The cookie may have changed since, which would shift them.
+        reason: Why the time changes.
         start: First day of the week to go back to.
         user: The logged-in Owner or Member.
         session: Database session.
@@ -193,7 +197,7 @@ def edit_entry(
     shown_in = viewer_timezone(timezone)
     changes = {"started_at": started_at.replace(tzinfo=shown_in), "stopped_at": stopped_at.replace(tzinfo=shown_in)}
     try:
-        time_entries.edit_entry(session, user, entry_id, changes)
+        time_entries.edit_entry(session, user, entry_id, changes, reason)
     except time_entries.TimeEntryNotFound:
         return _error(request, user, 404, "Time entry not found")
     except time_entries.StopNotAfterStart:
@@ -205,15 +209,17 @@ def edit_entry(
 def delete_entry(
     request: Request,
     entry_id: int,
+    reason: Annotated[Reason, Form()],
     start: date | None = None,
     user: User = Depends(dashboard_user),
     session: Session = Depends(get_session),
 ) -> Response:
-    """Delete a time entry the user can see.
+    """Delete a time entry the user can see, with a reason for the history.
 
     Args:
         request: The incoming request.
         entry_id: Id of the time entry.
+        reason: Why the time is deleted.
         start: First day of the week to go back to.
         user: The logged-in Owner or Member.
         session: Database session.
@@ -222,7 +228,7 @@ def delete_entry(
         A redirect to the hours page, or an error page with status 404.
     """
     try:
-        time_entries.delete_entry(session, user, entry_id)
+        time_entries.delete_entry(session, user, entry_id, reason)
     except time_entries.TimeEntryNotFound:
         return _error(request, user, 404, "Time entry not found")
     return _week(start)

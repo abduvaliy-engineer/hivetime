@@ -2,6 +2,8 @@
 
 import hashlib
 import secrets
+from collections.abc import Sequence
+from datetime import UTC, datetime
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -23,6 +25,14 @@ class EmailTaken(Exception):
 
 class InvalidCredentials(Exception):
     """The email and password do not match a user."""
+
+
+class UserNotFound(Exception):
+    """The Owner's organization has no user with that id."""
+
+
+class CannotRemoveYourself(Exception):
+    """An Owner tried to remove their own account, which would lock the organization out."""
 
 
 def _hash_token(token: str) -> str:
@@ -118,7 +128,7 @@ def login(session: Session, email: str, password: str) -> str:
         _hasher.verify(user.password_hash if user else _UNKNOWN_USER_HASH, password)
     except VerifyMismatchError:
         user = None
-    if user is None:
+    if user is None or user.removed_at is not None:
         raise InvalidCredentials
     token = secrets.token_urlsafe(32)
     # shortcut: tokens never expire and cannot be revoked, add expiry (created_at is stored) and logout before the server leaves the tailnet.
@@ -148,4 +158,41 @@ def user_for_token(session: Session, token: str) -> User | None:
     Returns:
         The user, or None if the token is unknown.
     """
-    return session.scalar(select(User).join(Token).where(Token.token_hash == _hash_token(token)))
+    return session.scalar(
+        select(User).join(Token).where(Token.token_hash == _hash_token(token), User.removed_at.is_(None))
+    )
+
+
+def list_members(session: Session, owner: User) -> Sequence[User]:
+    """List everyone in an Owner's organization, removed people included.
+
+    Args:
+        session: Database session.
+        owner: The logged-in Owner.
+
+    Returns:
+        The users, oldest account first.
+    """
+    return session.scalars(select(User).where(User.organization_id == owner.organization_id).order_by(User.id)).all()
+
+
+def remove_member(session: Session, owner: User, user_id: int) -> None:
+    """Remove a person from an Owner's organization: their logins end at once, their hours stay (Q30).
+
+    Args:
+        session: Database session.
+        owner: The logged-in Owner.
+        user_id: Id of the person to remove.
+
+    Raises:
+        UserNotFound: If the organization has no user with that id.
+        CannotRemoveYourself: If the Owner names their own account.
+    """
+    user = session.scalar(select(User).where(User.id == user_id, User.organization_id == owner.organization_id))
+    if user is None:
+        raise UserNotFound(user_id)
+    if user.id == owner.id:
+        raise CannotRemoveYourself
+    user.removed_at = datetime.now(UTC)
+    session.execute(delete(Token).where(Token.user_id == user.id))
+    session.commit()

@@ -2,12 +2,13 @@
 {% macro local(moment) %}{{ moment.astimezone(timezone).strftime("%Y-%m-%dT%H:%M:%S") }}{% endmacro %}
 {% block content %}
 <h1>Hours</h1>
-<p>
+<p class="week">
   <a href="/?start={{ previous }}">Previous week</a>
-  {{ days[0] }} to {{ days[-1] }}
+  <span>{{ days[0] }} to {{ days[-1] }}</span>
   <a href="/?start={{ next }}">Next week</a>
-  (times in {{ timezone.key }})
+  <span>Times in {{ timezone.key }}</span>
 </p>
+<div class="card">
 <table>
   <caption>Hours per member per day</caption>
   <tr>
@@ -19,13 +20,15 @@
   <tr>
     <th scope="row">{{ email }}</th>
     {% for day in days %}<td class="hours">{{ by_day.get(day, 0)|hours }}</td>{% endfor %}
-    <td class="hours">{{ by_day.values()|sum|hours }}</td>
+    <td class="hours total">{{ by_day.values()|sum|hours }}</td>
   </tr>
   {% else %}
-  <tr><td colspan="9">No time tracked in these days.</td></tr>
+  <tr><td colspan="9" class="muted">No time tracked in these days.</td></tr>
   {% endfor %}
 </table>
+</div>
 {% if entries %}
+<div class="card">
 <table>
   <caption>Time entries</caption>
   <tr>
@@ -38,27 +41,57 @@
   </tr>
   {% for entry in entries %}
   <tr>
-    <td>{{ entry.user.email }}</td>
+    <td>{{ entry.user|person }}</td>
     <td>{{ entry.task.project.name }}</td>
     <td>{{ entry.task.name }}</td>
     <td>
-      <form method="post" action="/entries/{{ entry.id }}?start={{ days[0] }}">
+      <form method="post" action="/entries/{{ entry.id }}?start={{ days[0] }}" class="row-form">
         {# The form says which timezone its times are in: the tz cookie may change before it is sent. #}
         <input type="hidden" name="timezone" value="{{ timezone.key }}">
         {# step=1 keeps the seconds, so saving an untouched entry does not shorten it. #}
         <input type="datetime-local" step="1" name="started_at" value="{{ local(entry.started_at) }}" required aria-label="Start">
         <input type="datetime-local" step="1" name="stopped_at" value="{{ local(entry.stopped_at) }}" required aria-label="Stop">
-        <button>Save</button>
+        <input name="reason" required maxlength="500" pattern=".*\S.*" placeholder="Reason" aria-label="Reason for the change">
+        <button class="primary">Save</button>
       </form>
     </td>
     <td class="hours">{{ (entry.stopped_at - entry.started_at).total_seconds()|hours }}</td>
     <td>
-      <form method="post" action="/entries/{{ entry.id }}/delete?start={{ days[0] }}" hx-confirm="Delete this time entry?">
-        <button>Delete</button>
+      <form method="post" action="/entries/{{ entry.id }}/delete?start={{ days[0] }}" hx-confirm="Delete this time entry?" class="row-form">
+        <input name="reason" required maxlength="500" pattern=".*\S.*" placeholder="Reason" aria-label="Reason for deleting">
+        <button class="danger">Delete</button>
       </form>
     </td>
   </tr>
   {% endfor %}
 </table>
+</div>
+{% endif %}
+{% if changes %}
+<div class="card">
+<table>
+  <caption>Changes</caption>
+  <tr>
+    <th scope="col">When</th>
+    <th scope="col">By</th>
+    <th scope="col">Member</th>
+    <th scope="col">Task</th>
+    <th scope="col">Before</th>
+    <th scope="col">After</th>
+    <th scope="col">Reason</th>
+  </tr>
+  {% for change in changes %}
+  <tr>
+    <td class="hours">{{ change.changed_at.astimezone(timezone).strftime("%a %d %H:%M") }}</td>
+    <td>{{ change.changer|person }}</td>
+    <td>{{ change.entry.user|person }}</td>
+    <td>{{ change.entry.task.project.name }} / {{ change.entry.task.name }}</td>
+    <td class="hours">{{ change.old_started_at.astimezone(timezone).strftime("%d %H:%M") }} to {{ change.old_stopped_at.astimezone(timezone).strftime("%H:%M") }}</td>
+    <td class="hours">{% if change.action == "delete" %}Deleted{% else %}{{ change.new_started_at.astimezone(timezone).strftime("%d %H:%M") }} to {{ change.new_stopped_at.astimezone(timezone).strftime("%H:%M") }}{% endif %}</td>
+    <td>{{ change.reason }}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
 {% endif %}
 {% endblock %}

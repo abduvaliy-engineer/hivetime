@@ -2,14 +2,14 @@
 
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
-from app.models import Role, TimeEntry, User
+from app.models import ChangeAction, Role, Task, TimeEntry, TimeEntryChange, User
 from app.services.projects import find_task
 
 
@@ -31,8 +31,10 @@ def _visible(user: User) -> Select[tuple[TimeEntry]]:
         A select of everyone's entries in the organization for an Owner, of their own for a Member.
     """
     if user.role is Role.OWNER:
-        return select(TimeEntry).join(User).where(User.organization_id == user.organization_id)
-    return select(TimeEntry).where(TimeEntry.user_id == user.id)
+        visible = select(TimeEntry).join(User).where(User.organization_id == user.organization_id)
+    else:
+        visible = select(TimeEntry).where(TimeEntry.user_id == user.id)
+    return visible.where(TimeEntry.deleted_at.is_(None))
 
 
 def _entry(session: Session, user: User, entry_id: int) -> TimeEntry:
@@ -112,28 +114,92 @@ def list_entries(
     Args:
         session: Database session.
         user: The logged-in user.
-        start: If given, only entries that started at or after this moment.
+        start: If given, only entries that still ran at or after this moment.
         stop: If given, only entries that started before this moment.
 
     Returns:
-        The entries, newest first.
+        The entries, newest first, with their user, task and project loaded.
     """
-    entries = _visible(user)
+    entries = _visible(user).options(
+        selectinload(TimeEntry.user), selectinload(TimeEntry.task).selectinload(Task.project)
+    )
     if start:
-        entries = entries.where(TimeEntry.started_at >= start)
+        entries = entries.where(TimeEntry.stopped_at > start)
     if stop:
         entries = entries.where(TimeEntry.started_at < stop)
     return session.scalars(entries.order_by(TimeEntry.started_at.desc(), TimeEntry.id.desc())).all()
 
 
-def edit_entry(session: Session, user: User, entry_id: int, changes: dict[str, Any]) -> TimeEntry:
-    """Change the start or stop of a time entry.
+def _record(session: Session, user: User, entry: TimeEntry, action: ChangeAction, reason: str) -> TimeEntryChange:
+    """Start a history row holding the entry's times before the change.
+
+    Args:
+        session: Database session.
+        user: Who makes the change.
+        entry: The time entry, not changed yet.
+        action: Edit or delete.
+        reason: Why, as the user typed it.
+
+    Returns:
+        The history row, added to the session.
+    """
+    change = TimeEntryChange(
+        entry=entry,
+        changer=user,
+        action=action,
+        old_started_at=entry.started_at,
+        old_stopped_at=entry.stopped_at,
+        reason=reason,
+        changed_at=datetime.now(UTC),
+    )
+    session.add(change)
+    return change
+
+
+def list_changes(
+    session: Session, user: User, start: datetime | None = None, stop: datetime | None = None
+) -> Sequence[TimeEntryChange]:
+    """List the edits and deletes of the time entries a user may see, deleted entries included.
+
+    Args:
+        session: Database session.
+        user: The logged-in user. An Owner gets the organization's, a Member those of their own entries.
+        start: If given, only changes made at or after this moment.
+        stop: If given, only changes made before this moment.
+
+    Returns:
+        The changes, newest first, with the entry, its user, task and project and the changer loaded.
+    """
+    changes = (
+        select(TimeEntryChange)
+        .join(TimeEntryChange.entry)
+        .join(TimeEntry.user)
+        .options(
+            selectinload(TimeEntryChange.changer),
+            selectinload(TimeEntryChange.entry).selectinload(TimeEntry.user),
+            selectinload(TimeEntryChange.entry).selectinload(TimeEntry.task).selectinload(Task.project),
+        )
+    )
+    if user.role is Role.OWNER:
+        changes = changes.where(User.organization_id == user.organization_id)
+    else:
+        changes = changes.where(TimeEntry.user_id == user.id)
+    if start:
+        changes = changes.where(TimeEntryChange.changed_at >= start)
+    if stop:
+        changes = changes.where(TimeEntryChange.changed_at < stop)
+    return session.scalars(changes.order_by(TimeEntryChange.changed_at.desc(), TimeEntryChange.id.desc())).all()
+
+
+def edit_entry(session: Session, user: User, entry_id: int, changes: dict[str, Any], reason: str) -> TimeEntry:
+    """Change the start or stop of a time entry and keep the old times in the history.
 
     Args:
         session: Database session.
         user: The logged-in user.
         entry_id: Id of the time entry.
         changes: New values for `started_at` and `stopped_at`, either may be left out.
+        reason: Why the time changes.
 
     Returns:
         The changed entry.
@@ -144,23 +210,27 @@ def edit_entry(session: Session, user: User, entry_id: int, changes: dict[str, A
     """
     entry = _entry(session, user, entry_id)
     _check_times(changes.get("started_at", entry.started_at), changes.get("stopped_at", entry.stopped_at))
+    change = _record(session, user, entry, ChangeAction.EDIT, reason)
     for column, value in changes.items():
         setattr(entry, column, value)
+    change.new_started_at, change.new_stopped_at = entry.started_at, entry.stopped_at
     session.commit()
     return entry
 
 
-def delete_entry(session: Session, user: User, entry_id: int) -> None:
-    """Delete a time entry.
+def delete_entry(session: Session, user: User, entry_id: int, reason: str) -> None:
+    """Delete a time entry and keep its times in the history.
 
     Args:
         session: Database session.
         user: The logged-in user.
         entry_id: Id of the time entry.
+        reason: Why the time is deleted.
 
     Raises:
         TimeEntryNotFound: If the id is unknown or the user may not see the entry.
     """
-    # shortcut: hard delete, so an upload of the same client id after it creates the entry again; keep a tombstone if the desktop app ever re-sends entries it already synced.
-    session.delete(_entry(session, user, entry_id))
+    entry = _entry(session, user, entry_id)
+    _record(session, user, entry, ChangeAction.DELETE, reason)
+    entry.deleted_at = datetime.now(UTC)
     session.commit()

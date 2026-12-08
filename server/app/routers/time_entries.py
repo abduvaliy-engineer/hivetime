@@ -5,13 +5,15 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import AwareDatetime, BaseModel, ConfigDict
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints
 from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.dependencies import current_user
-from app.models import TimeEntry, User
+from app.models import ChangeAction, TimeEntry, TimeEntryChange, User
 from app.services import time_entries
 from app.services.projects import TaskNotFound
 
@@ -27,11 +29,15 @@ class Upload(BaseModel):
     stopped_at: AwareDatetime
 
 
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 class Changes(BaseModel):
-    """What to change on a time entry. A field left out or null stays as it is."""
+    """What to change on a time entry and why. A time left out or null stays as it is."""
 
     started_at: AwareDatetime | None = None
     stopped_at: AwareDatetime | None = None
+    reason: Reason
 
 
 class TimeEntryOut(BaseModel):
@@ -45,6 +51,23 @@ class TimeEntryOut(BaseModel):
     task_id: int
     started_at: datetime
     stopped_at: datetime
+
+
+class ChangeOut(BaseModel):
+    """One edit or delete of a time entry, times in UTC. New times are null for a delete."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    entry_id: int
+    changed_by: int
+    action: ChangeAction
+    old_started_at: datetime
+    old_stopped_at: datetime
+    new_started_at: datetime | None
+    new_stopped_at: datetime | None
+    reason: str
+    changed_at: datetime
 
 
 NO_ENTRY: dict[int | str, dict[str, Any]] = {404: {"description": "You can see no such time entry."}}
@@ -65,6 +88,25 @@ def list_entries(user: User = Depends(current_user), session: Session = Depends(
         The entries, newest first.
     """
     return time_entries.list_entries(session, user)
+
+
+@router.get("/changes", response_model=list[ChangeOut])
+def list_changes(
+    user: User = Depends(current_user), session: Session = Depends(get_session)
+) -> Sequence[TimeEntryChange]:
+    """List edits and deletes of time entries with their reasons, newest first.
+
+    An Owner sees the organization's, a Member those of their own entries.
+
+    \f
+    Args:
+        user: The logged-in Owner or Member.
+        session: Database session.
+
+    Returns:
+        The changes, newest first.
+    """
+    return time_entries.list_changes(session, user)
 
 
 @router.post(
@@ -111,7 +153,7 @@ def upload_entry(
 def edit_entry(
     entry_id: int, body: Changes, user: User = Depends(current_user), session: Session = Depends(get_session)
 ) -> TimeEntry:
-    """Change the start or stop of a time entry you can see.
+    """Change the start or stop of a time entry you can see. The `reason` is kept in the change history.
 
     \f
     Args:
@@ -127,7 +169,8 @@ def edit_entry(
         HTTPException: 404 if the user can see no such entry, 422 if the stop would not be after the start.
     """
     try:
-        return time_entries.edit_entry(session, user, entry_id, body.model_dump(exclude_none=True))
+        times = body.model_dump(exclude_none=True, exclude={"reason"})
+        return time_entries.edit_entry(session, user, entry_id, times, body.reason)
     except time_entries.TimeEntryNotFound:
         raise HTTPException(404, "Time entry not found") from None
     except time_entries.StopNotAfterStart:
@@ -135,12 +178,18 @@ def edit_entry(
 
 
 @router.delete("/{entry_id}", status_code=204, responses=NO_ENTRY)
-def delete_entry(entry_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)) -> None:
-    """Delete a time entry you can see.
+def delete_entry(
+    entry_id: int,
+    reason: Annotated[Reason, Query()],
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+) -> None:
+    """Delete a time entry you can see. The `reason` is kept in the change history.
 
     \f
     Args:
         entry_id: Id of the time entry.
+        reason: Why the time is deleted.
         user: The logged-in Owner or Member.
         session: Database session.
 
@@ -148,6 +197,6 @@ def delete_entry(entry_id: int, user: User = Depends(current_user), session: Ses
         HTTPException: 404 if the user can see no such entry.
     """
     try:
-        time_entries.delete_entry(session, user, entry_id)
+        time_entries.delete_entry(session, user, entry_id, reason)
     except time_entries.TimeEntryNotFound:
         raise HTTPException(404, "Time entry not found") from None

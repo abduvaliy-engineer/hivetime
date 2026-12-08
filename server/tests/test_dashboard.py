@@ -44,12 +44,12 @@ def words(response):
 
 
 def edit(client, entry, started_at, stopped_at, timezone="UTC"):
-    form = {"started_at": started_at, "stopped_at": stopped_at, "timezone": timezone}
+    form = {"started_at": started_at, "stopped_at": stopped_at, "timezone": timezone, "reason": "Forgot to stop"}
     return post(client, f"/entries/{entry['id']}?start={WEEK}", **form)
 
 
 def delete(client, entry):
-    return post(client, f"/entries/{entry['id']}/delete?start={WEEK}")
+    return post(client, f"/entries/{entry['id']}/delete?start={WEEK}", reason="Tracked by mistake")
 
 
 # Login
