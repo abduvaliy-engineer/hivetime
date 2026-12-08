@@ -4,8 +4,8 @@ For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to 
 
 ## Design
 Clickable demo: https://claude.ai/artifact/KdrjEZB6qR1BBBGbirDZ1S
-- Top board "Dashboard, clean start" is the new header (Q114); the board below, "Previous", is the earlier layout, kept until the two are combined. Build the header from the top board.
-- Both boards show a read-only snapshot of real HumbleBee data from Dec 8. Build from the API, never from these numbers.
+- One board: the sidebar and the new header (Q114). The card row and This week below are settled (Q107 to Q113) but not back in the demo yet; build them from this text.
+- The board shows a read-only snapshot of real HumbleBee data from Dec 8. Build from the API, never from these numbers.
 - Colors and fonts are the `docs/DESIGN.md` tokens; Manrope for text, IBM Plex Mono for every number. Contrast checked: muted `#a1a1a1` on card `#171717` is about 7:1, honey `#ffb902` on `#111111` about 11:1.
 
 ## Stack (Q49b)
@@ -16,7 +16,7 @@ Layout follows solidtime's Dashboard (layout only: solidtime is AGPL, so rebuild
 
 Sidebar (Q104): the logo `desktop/assets/logo-256.png` (honeycomb cell with a clock, Q35) at 30 px with the wordmark "hive" + bold honey "time", as in the old `base.html`; the organization name under it; Dashboard, Time; a small "Manage" heading over Projects, Members; the person's initial, name and a Settings icon button at the bottom. No timer, no search. Below 768 px the sidebar stacks above the content.
 
-Header (Q114 to Q117, from Hubstaff's Dashboard; demo board "Dashboard, clean start"):
+Header (Q114 to Q117, from Hubstaff's Dashboard):
 - "Dashboard" (24 px, 800), and under it the Monday week in muted 14 px: "Mon, Dec 7 – Sun, Dec 13, 2026".
 - ME / ALL tabs for an Owner or Project manager, ALL selected by default; a Member gets no tabs. Use shadcn `Tabs` (Radix gives `role="tab"`, `aria-selected` and arrow keys). Selected tab: `#f1f1f1` text with a 2 px honey underline; the other muted. ME passes `member_id=<own id>` to every totals call on the page; ALL passes none.
 - Three tiles in a row (wrap under 900 px): WEEKLY ACTIVITY (hours-weighted %), WORKED THIS WEEK (`h:mm:ss`), PROJECTS WORKED (distinct projects with time this week). Label 12 px bold muted caps, value 28 px IBM Plex Mono.

@@ -108,7 +108,7 @@
 - Q111: Recently tracked comes from the existing entry list (`limit=50`, newest first, first 5 distinct tasks) plus totals grouped by task; no recent-tasks endpoint.
 - Q112: No Changes card on the Dashboard; changes with reasons live on the Time page only.
 - Q113: No Last 7 days card; the This week chart carries hours per day.
-- Q114: The Dashboard design starts clean from Hubstaff's header; the previous design stays beside it, labeled Previous, until the two are combined, then it is deleted.
+- Q114: The Dashboard design starts clean on the same board: the sidebar (Q104) stays, the old content is cleared, and Hubstaff's header goes in its place. The other pieces (Q107 to Q113) come back one at a time as the two designs are combined.
 - Q115: Header: title "Dashboard", the Monday week under it ("Mon, Dec 7 – Sun, Dec 13, 2026"), then three tiles: Weekly activity, Worked this week (h:mm:ss), Projects worked. Each shows the change from last week (honey ▲ when up, muted ▼ when down, "– no time last week" when last week is empty) and a honey line of the week's days up to today. Data: totals `group=day&sub_group=project` for this week and for last week.
 - Q116: ME / ALL tabs for an Owner or Project manager (ALL by default): ME is their own time, ALL everyone they can see. A Member gets no tabs. Totals get a `member_id` filter.
 - Q117: No "Manage widgets" and no ⋮ menus on the tiles.
