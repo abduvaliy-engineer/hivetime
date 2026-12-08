@@ -40,7 +40,7 @@ def test_migrations_create_the_tables_the_models_describe(tmp_path):
     upgrade = run_alembic(db_path, "upgrade", "head")
 
     assert upgrade.returncode == 0, upgrade.stderr
-    assert {"organizations", "users", "tokens"} <= table_names(db_path)
+    assert {"organizations", "users", "tokens", "projects", "tasks"} <= table_names(db_path)
     # alembic check fails when the models and the migrations have drifted apart.
     check = run_alembic(db_path, "check")
     assert check.returncode == 0, check.stdout + check.stderr

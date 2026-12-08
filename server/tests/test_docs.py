@@ -18,3 +18,14 @@ def test_openapi_spec_lists_the_auth_paths(client):
     spec = client.get("/openapi.json").json()
 
     assert {"/api/auth/register", "/api/auth/login", "/api/auth/me", "/api/members"} <= set(spec["paths"])
+
+
+def test_openapi_spec_lists_the_project_and_task_paths(client):
+    spec = client.get("/openapi.json").json()
+
+    assert {
+        "/api/projects",
+        "/api/projects/{project_id}",
+        "/api/projects/{project_id}/tasks",
+        "/api/tasks/{task_id}",
+    } <= set(spec["paths"])
