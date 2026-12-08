@@ -1,6 +1,6 @@
 # Handoff: web Dashboard page
 
-For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q125), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
+For the builder agent. Read `AGENTS.md`, `docs/DECISIONS.md` (Q35, Q48, Q49b to Q54, Q88 to Q133), `docs/DESIGN.md` and `GLOSSARY.md` first, and load the `apple-design` skill.
 
 ## Design
 Clickable demo: https://claude.ai/artifact/KdrjEZB6qR1BBBGbirDZ1S
@@ -27,7 +27,7 @@ Header (Q114 to Q117, from Hubstaff's Dashboard):
 
 Card titles sit inside each card in 12 px bold muted caps, like the header tiles (Q122).
 
-Row of two cards under the header (Q119 to Q121, from Hubstaff), each with a link at the bottom. No Changes card (Q112), no Last 7 days card (Q113), no Recently tracked (the Timesheet replaces it, Q121). Team now (Q95, backend PR 6) is kept but its place is set later in the combine.
+Row of two cards under the header (Q119 to Q121, from Hubstaff), each with a link at the bottom. No Changes card (Q112), no Last 7 days card (Q113), no Recently tracked (the Timesheet replaces it, Q121). Team now (Q95, backend PR 6) sits beside This week (Q126) and shows on ALL only (Q127): title TEAM NOW with "3 of 12 tracking" at the right; per person a honey dot, name · city, task · project, "since 23:08", elapsed.
 
 | Part | Content | Data |
 |---|---|---|
@@ -36,9 +36,11 @@ Row of two cards under the header (Q119 to Q121, from Hubstaff), each with a lin
 
 Task names written as a Markdown link show only the link text, cut with "…" and the full name on hover (Q123). Activity badges are honey only (Q124).
 
-This week (Q108 to Q110), one full-width card under the row, titled THIS WEEK (Q122), top to bottom:
-- A bar chart of hours Mon to Sun (honey bars, today's in `#cd8900`, empty days a thin `#ffffff21` line, hours above each bar); a bar opens the Time page for that day. Recharts.
-- Under the chart, a divider row: "Group by [People] and [Projects]" (two selects; choices People, Projects, Tasks; the second never repeats the first). Owner and Project manager start on People, Member on Projects and has no People choice. Table columns Name, Duration, Activity; a first-level row is a button with `aria-expanded` that opens its second-level rows; the first row starts open. Last row: Total (summed Duration, hours-weighted average Activity).
+This week (Q108 to Q110, Q126 to Q132): a card titled THIS WEEK, with Team now beside it on the right (ALL only; it wraps under below 900 px). Top to bottom:
+- Hour honeycomb (Q129, Q130): 7 rows (Mon to Sun, today's label in honey) of 24 pointy-top hexagons (24 x 28 px, 3 px gap, odd rows shifted half a cell and nested 4 px up, like a honeycomb), hours 00, 04, 08, 12, 16, 20 labeled above, the day's total (`h:mm`) at the end of each row. Each hour is on the tracker's own clock (Q102), so a Seoul 09:00 lands in column 09. Shade = minutes tracked in the hour: none `#ffffff14`, 1 to 15 `#ffb90240`, 16 to 30 `#ffb90280`, 31 to 45 `#ffb902bf`, 46 to 60 `#ffb902`; future days `#ffffff08`. On ALL a cell counts people tracking in that hour instead (same five steps, scaled to the most in any hour). Legend "Less ⬢⬢⬢⬢⬢ More" under it. Draw it as SVG or CSS `clip-path`, not Recharts.
+- Hover a cell for "Tue 17:00 to 18:00 · 23 min · BR-300: ..." (on ALL: "3 people"). Cells are not focusable; each row is one link to the Time page for that day, with `aria-label` "Tue Dec 8: 1:35 tracked, 17:00 to 19:00, 22:00 to 24:00" (Q132). Below 900 px the grid scrolls sideways.
+- No streak, no consistency (Q131). Data: totals `group=day&sub_group=hour` (backend PR 4 gets `hour`, split on each entry's own clock).
+- Under the honeycomb, a divider row: "Group by [People] and [Projects]" (two selects; choices People, Projects, Tasks; the second never repeats the first). Owner and Project manager start on People, Member on Projects and has no People choice. Table columns Name, Duration, Activity; a first-level row is a button with `aria-expanded` that opens its second-level rows; the first row starts open. Last row: Total (summed Duration, hours-weighted average Activity).
 - No tiles here: the header tiles replace Tracked, Activity and People tracked (Q118).
 - No billable time, amount or cost, no donut (Q109).
 - Data: totals `group=<first>&sub_group=<second>` for the table, `group=day` for the chart.

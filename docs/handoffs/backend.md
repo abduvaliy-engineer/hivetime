@@ -40,6 +40,7 @@ PR #14 (idle and activity) must be merged into `dev`. PRs 7a, 7b and 8 also wait
 ### 4. Totals (Q67, Q79, Q90, Q103)
 - `GET /api/time-entries/totals?from&to&group=day|member|project|task`: hours and activity % per group, visibility as for the list (Owner: organization, Member: own). Reuse `_seconds_per_day` from `services/dashboard.py` for the midnight split. Each entry splits at midnight in its own `timezone`; there is no `tz` option (Q103).
 - Test: Minjun (`Asia/Seoul`) 22:00 to 02:00 Seoul time gives 2 h on each of his two days.
+- `group`/`sub_group` also accept `hour` (Q129): seconds per clock hour, split on each entry's own timezone like days; with `group=day&sub_group=hour` the Dashboard draws its hour honeycomb. On ALL it also returns the number of people per hour.
 - `sub_group` (same values as `group`) gives a second level, for example `group=member&sub_group=day` for the Dashboard's This week table (Q100).
 - `member_id` filter (Q116): only that person's entries, still inside the caller's visibility (a Member passing someone else's id gets 403). The Dashboard's ME tab passes the caller's own id.
 - To settle in this PR's grill: a project filter, response field names.

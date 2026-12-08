@@ -102,7 +102,7 @@
 - Q105: Overturned by Q122. Card titles sit above the cards, each with a small icon.
 - Q106: Overturned by Q113. Last 7 days is rows (Today, Yesterday, 2 days ago to 6 days ago), each with a small honey bar, hours and activity %.
 - Q107: The card row is Recently tracked and Team now (no heatmap, Q51; Changes removed by Q112, Last 7 days by Q113); a Member sees only Recently tracked.
-- Q108: Tiles part overturned by Q118. This week: a honey bar chart of hours Mon to Sun (a bar opens the Time page for that day); tiles Tracked, Activity %, People tracked (Member: own Tracked and Activity %); a "Group by [People] and [Projects]" table with Name, Duration, Activity and rows that open to the second level, choices People, Projects, Tasks; Owner and Project manager start on People, Member on Projects. No billable time or amount.
+- Q108: Tiles part overturned by Q118, bar chart by Q129. This week: a honey bar chart of hours Mon to Sun (a bar opens the Time page for that day); tiles Tracked, Activity %, People tracked (Member: own Tracked and Activity %); a "Group by [People] and [Projects]" table with Name, Duration, Activity and rows that open to the second level, choices People, Projects, Tasks; Owner and Project manager start on People, Member on Projects. No billable time or amount.
 - Q109: No donut chart; projects have no colors.
 - Q110: The group-by table ends with a Total row (summed Duration, average Activity %).
 - Q111: Overturned by Q121. Recently tracked comes from the existing entry list (`limit=50`, newest first, first 5 distinct tasks) plus totals grouped by task; no recent-tasks endpoint.
@@ -120,6 +120,14 @@
 - Q123: A task name written as a Markdown link (`[BR-300: ...](https://linear...)`) shows only its link text; long names end with "…" and show in full on hover.
 - Q124: Activity % badges are honey only, no red, orange or green; the number carries the level.
 - Q125: Hovering or focusing a screenshot dims it and shows a "View screen" pill in the middle and the screenshot's date and time at the bottom ("Tue, Dec 8, 2026 23:10", the tracker's clock); the % badge stays.
+- Q126: Team now is a narrow card to the right of This week.
+- Q127: Team now shows on ALL only; ME hides it.
+- Q128: No year honeycomb on the Dashboard (Q51 stands); a per-person year honeycomb may go on the person's page, settled when Members is grilled.
+- Q129: This week is a 7 x 24 hour honeycomb (rows Mon to Sun, columns 00 to 23 on the tracker's clock, rows nested like a honeycomb), each row ending with the day's total; a row opens the Time page for that day. It replaces the bar chart; the Group by table stays under it.
+- Q130: A cell's shade means minutes tracked in that hour, five steps (none, 1 to 15, 16 to 30, 31 to 45, 46 to 60), with a Less / More legend; on ALL it is people tracking in that hour. Activity % stays in the table.
+- Q131: No streak and no consistency numbers.
+- Q132: Cells are hover-only (tooltip "Tue 17:00 to 18:00 · 23 min · task"); each row is one link whose label gives the day's hours and tracked spans in words.
+- Q133: Built on the demo board with real hours.
 - Backend PR order: 1 Postgres + test switch + 4 workers; 2 copy command; 3 list limits + indexes; 3b entry timezone; 4 totals; 5 load test; 6 running entries + last seen; 7a project members + Everyone; 7b Project manager rights; 8 desktop sends at Start.
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
