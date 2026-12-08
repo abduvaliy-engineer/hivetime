@@ -382,17 +382,23 @@ fn now() -> i64 {
     since_epoch.map_or(0, |since_epoch| since_epoch.as_secs() as i64)
 }
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
+/// Window options. Vsync is off: egui only paints on input or a timer, and a vsync swap
+/// blocks the main thread whenever Hyprland holds back frame callbacks.
+fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("hivetime")
             .with_icon(theme::icon())
             .with_inner_size([340.0, 300.0]),
+        vsync: false,
         ..Default::default()
-    };
+    }
+}
+
+fn main() -> eframe::Result {
     eframe::run_native(
         "hivetime",
-        options,
+        native_options(),
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
             Ok(Box::new(App::new(config::path(), store::path())?))
@@ -963,5 +969,12 @@ mod tests {
         let icon = theme::icon();
         assert_eq!((icon.width, icon.height), (256, 256));
         assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    }
+
+    #[test]
+    fn swaps_never_wait_for_the_compositor() {
+        // With vsync on, eglSwapBuffers waited for a frame callback Hyprland did not send,
+        // so the window stopped answering pings and got the "not responding" dialog.
+        assert!(!native_options().vsync);
     }
 }
