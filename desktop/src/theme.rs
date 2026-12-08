@@ -28,6 +28,9 @@ pub const BORDER_FOCUS: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x5a);
 pub const PRIMARY: Color32 = Color32::from_rgb(0xf5, 0xb0, 0x14);
 pub const WARN: Color32 = Color32::from_rgb(0xff, 0x8a, 0x80);
 
+/// Corner rounding of buttons and inputs: soft, not pill-shaped.
+pub const RADIUS: u8 = 6;
+
 /// Manrope for text and IBM Plex Mono for the clock, both bundled (OFL) so nothing is fetched.
 pub fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
@@ -80,7 +83,7 @@ pub fn visuals() -> egui::Visuals {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::new(1.0_f32, stroke);
-        state.corner_radius = CornerRadius::same(2);
+        state.corner_radius = CornerRadius::same(RADIUS);
     }
     widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, MUTED);
     visuals
@@ -92,7 +95,7 @@ pub fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
         let stroke = Stroke::new(2.0_f32, PRIMARY);
         ui.painter().rect_stroke(
             response.rect,
-            CornerRadius::same(2),
+            CornerRadius::same(RADIUS),
             stroke,
             egui::StrokeKind::Outside,
         );

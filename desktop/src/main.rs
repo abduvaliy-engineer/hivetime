@@ -1122,7 +1122,7 @@ impl App {
         // shortcut: read-only; editing descriptions in the app needs a server rule for Members first.
         egui::Frame::new()
             .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
-            .corner_radius(2)
+            .corner_radius(theme::RADIUS)
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1256,7 +1256,8 @@ fn icon_button(
     let button = egui::Button::new("")
         .fill(fill.gamma_multiply(fade))
         .stroke(egui::Stroke::new(1.0_f32, stroke.gamma_multiply(fade)))
-        .corner_radius(2)
+        // About a quarter of the side: a soft square, 10 px on the 44 px timer button.
+        .corner_radius((size * 0.23).round() as u8)
         .min_size(egui::vec2(size, size));
     let response = ui.add_enabled(enabled, button).on_hover_text(label);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
@@ -1289,7 +1290,7 @@ fn icon_button(
     if response.has_focus() {
         painter.rect_stroke(
             response.rect.expand(2.0),
-            2,
+            (size * 0.23).round() as u8 + 2,
             egui::Stroke::new(1.0_f32, theme::FG),
             egui::StrokeKind::Outside,
         );
