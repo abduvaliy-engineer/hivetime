@@ -1,4 +1,4 @@
-"""ORM models for organizations, users and login tokens."""
+"""ORM models for organizations, users, login tokens, projects and tasks."""
 
 import enum
 from datetime import datetime
@@ -47,3 +47,27 @@ class Token(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     user: Mapped[User] = relationship()
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Project(Base):
+    """A body of work inside an organization. Has tasks."""
+
+    __tablename__ = "projects"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    name: Mapped[str]
+    # Archived instead of deleted so time entries keep their project and task.
+    archived: Mapped[bool] = mapped_column(default=False)
+    tasks: Mapped[list["Task"]] = relationship(order_by="Task.id")
+
+
+class Task(Base):
+    """A unit of work inside a project. Time is always tracked on a task."""
+
+    __tablename__ = "tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"))
+    name: Mapped[str]
+    archived: Mapped[bool] = mapped_column(default=False)
