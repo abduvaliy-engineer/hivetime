@@ -12,4 +12,10 @@
 - **Removed person**: someone an Owner removed. They can no longer log in; their past hours stay in reports, marked "(removed)".
 - **Change**: one edit or delete of a time entry, kept with who made it, the times before and after, and the reason.
 - **Reason**: the short text a person must give for every change to tracked time.
+- **Project manager**: a person who manages one project: sees and edits its time, manages its tasks and its Project users. The Owner has these rights on every project.
+- **Project user**: a person who tracks time on a project and sees only their own time.
+- **Everyone**: a project switch; when on, every Member of the organization is a Project user of it.
+- **Running entry**: a time entry that has started and not stopped yet. It cannot be edited until it stops.
+- **Last seen**: when a person's app last checked in with the server.
+- **Entry timezone**: the timezone of the laptop that tracked a time entry, such as Asia/Seoul. The entry's times are shown and its days are counted in it unless the viewer picks "My time".
 - **Sync**: upload of entries recorded offline in the desktop app to the server.
