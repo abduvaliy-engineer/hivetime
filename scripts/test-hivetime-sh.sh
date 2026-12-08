@@ -50,7 +50,12 @@ check "the refused tag left the installed release alone" '"$bin" --version | gre
 
 mkdir -p "$XDG_CONFIG_HOME/hivetime" && echo '{}' > "$XDG_CONFIG_HOME/hivetime/config.json"
 touch "$XDG_DATA_HOME/hivetime/hivetime.db"
-"$sh" uninstall >/dev/null
+# A stand-in named hivetime: another copy of the app that must not block uninstall.
+cp "$(command -v sleep)" "$tmp/hivetime" && "$tmp/hivetime" 30 &
+other=$!
+sleep 1
+check "another hivetime copy running does not block uninstall" '"$sh" uninstall >/dev/null'
+kill "$other" 2>/dev/null || true
 check "uninstall removes the app" '[ ! -e "$bin" ] && [ ! -e "$XDG_DATA_HOME/applications/hivetime.desktop" ]'
 check "uninstall removes the source clone" '[ ! -e "$XDG_DATA_HOME/hivetime/src" ]'
 check "uninstall keeps the config and time entries" '[ -f "$XDG_CONFIG_HOME/hivetime/config.json" ] && [ -f "$XDG_DATA_HOME/hivetime/hivetime.db" ]'
