@@ -656,6 +656,7 @@ mod tests {
                 id: 11,
                 name: "Design".into(),
                 archived: false,
+                ..Default::default()
             }],
         }]
     }
@@ -1286,5 +1287,66 @@ mod tests {
         let mut app = tracking("activity-none");
         app.stop_timer(1_180);
         assert_eq!(activity_of_first(&app), None);
+    }
+
+    fn task_named(id: i64, name: &str) -> Task {
+        Task {
+            id,
+            name: name.into(),
+            archived: false,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_created_task_joins_its_project_and_gets_picked() {
+        let mut app = pulled(app("task-created", Some("tok-123")));
+        app.project = Some(1);
+        app.handle(&egui::Context::default(), Reply::TaskCreated(1, Ok(task_named(13, "Hero"))));
+        let names: Vec<_> = app.projects[0].tasks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Design", "Hero"]);
+        assert_eq!(app.task, Some(13));
+        assert_eq!(stored(&app).projects().unwrap()[0].tasks.len(), 2);
+    }
+
+    #[test]
+    fn a_completed_task_leaves_the_list() {
+        let mut app = pulled(app("task-completed", Some("tok-123")));
+        app.task = Some(11);
+        app.handle(&egui::Context::default(), Reply::TaskCompleted(11, Ok(())));
+        assert!(app.projects[0].tasks[0].archived);
+        assert_eq!(app.task, None);
+    }
+
+    #[test]
+    fn a_task_cannot_be_created_offline() {
+        let mut app = pulled(app("task-offline", Some("tok-123")));
+        app.handle(&egui::Context::default(), Reply::TaskCreated(1, Err(unreachable())));
+        assert_eq!(app.projects[0].tasks.len(), 1);
+        assert_eq!(app.message, "Could not reach the server");
+    }
+
+    #[test]
+    fn search_filters_projects_by_name_ignoring_case() {
+        let mut app = app("search", Some("tok-123"));
+        app.projects = vec![
+            Project { id: 1, name: "INT: Bride".into(), archived: false, tasks: vec![] },
+            Project { id: 2, name: "EXT: Wakil AI".into(), archived: false, tasks: vec![] },
+            Project { id: 3, name: "Old bride".into(), archived: true, tasks: vec![] },
+        ];
+        app.search = "bride".into();
+        let shown: Vec<_> = app.shown_projects().iter().map(|p| p.id).collect();
+        assert_eq!(shown, [1]);
+    }
+
+    #[test]
+    fn a_sync_records_when_it_happened() {
+        let app = pulled(app("last-synced", Some("tok-123")));
+        assert!(app.last_synced.is_some());
+    }
+
+    #[test]
+    fn the_window_opens_at_960_by_640() {
+        assert_eq!(native_options().viewport.inner_size, Some(egui::vec2(960.0, 640.0)));
     }
 }

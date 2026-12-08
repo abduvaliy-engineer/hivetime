@@ -352,12 +352,14 @@ mod tests {
                         Task {
                             id: 11,
                             name: "Design".into(),
-                            archived: false
+                            archived: false,
+                ..Default::default()
                         },
                         Task {
                             id: 12,
                             name: "Old banner".into(),
-                            archived: true
+                            archived: true,
+                ..Default::default()
                         },
                     ],
                 },
@@ -527,5 +529,38 @@ mod tests {
             login(&url, "not-an-email", "secret-pass"),
             Err(ApiError::Other("Check the email address".into()))
         );
+    }
+
+    const TASK: &str = r#"{"id": 13, "project_id": 1, "name": "Hero", "archived": false, "description": "Landing page", "created_at": "2026-12-08T11:00:00Z", "updated_at": "2026-12-08T11:05:00Z"}"#;
+
+    #[test]
+    fn create_task_posts_the_name_to_the_project() {
+        let (url, server) = fake_server("201 Created", TASK);
+        let task = create_task(&url, "tok-123", 1, "Hero").unwrap();
+        assert_eq!(task.id, 13);
+        assert_eq!(task.description.as_deref(), Some("Landing page"));
+        assert_eq!(task.updated_at.as_deref(), Some("2026-12-08T11:05:00Z"));
+        let request = server.join().unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /api/projects/1/tasks HTTP/1.1\r\n"), "{head}");
+        assert!(head.contains("Bearer tok-123"), "{head}");
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"name": "Hero"}));
+    }
+
+    #[test]
+    fn complete_task_archives_it() {
+        let (url, server) = fake_server("200 OK", TASK);
+        complete_task(&url, "tok-123", 13).unwrap();
+        let request = server.join().unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("PATCH /api/tasks/13 HTTP/1.1\r\n"), "{head}");
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"archived": true}));
+    }
+
+    #[test]
+    fn a_task_cached_before_dates_existed_still_loads() {
+        let task: Task = serde_json::from_str(r#"{"id": 11, "name": "Design", "archived": false}"#).unwrap();
+        assert_eq!(task.description, None);
+        assert_eq!(task.created_at, None);
     }
 }

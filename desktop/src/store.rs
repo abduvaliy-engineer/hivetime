@@ -311,11 +311,13 @@ mod tests {
                         id: 11,
                         name: "Design".into(),
                         archived: false,
+                ..Default::default()
                     },
                     Task {
                         id: 12,
                         name: "Old banner".into(),
                         archived: true,
+                ..Default::default()
                     },
                 ],
             },
@@ -746,5 +748,29 @@ mod tests {
         store.start(11, 1_000).unwrap();
         store.stop(1_060).unwrap();
         assert_eq!(store.unsynced().unwrap()[0].activity, Some(vec![]));
+    }
+
+    #[test]
+    fn today_adds_up_the_seconds_per_task_since_local_midnight() {
+        let store = Store::open(&db_path("today")).unwrap();
+        let now = store.local_midnight(1_796_740_000).unwrap() + 3_600;
+        // Yesterday's entry does not count; one stopped and one running entry today do.
+        store.start(11, now - 2 * 86_400).unwrap();
+        store.stop(now - 2 * 86_400 + 600).unwrap();
+        store.start(11, now - 1_800).unwrap();
+        store.stop(now - 1_200).unwrap();
+        store.start(12, now - 300).unwrap();
+        let today = store.today_by_task(now).unwrap();
+        assert_eq!(today.get(&11), Some(&600));
+        assert_eq!(today.get(&12), Some(&300));
+    }
+
+    #[test]
+    fn an_entry_that_began_before_midnight_counts_from_midnight() {
+        let store = Store::open(&db_path("today-midnight")).unwrap();
+        let midnight = store.local_midnight(1_796_740_000).unwrap();
+        store.start(11, midnight - 600).unwrap();
+        store.stop(midnight + 900).unwrap();
+        assert_eq!(store.today_by_task(midnight + 1_000).unwrap().get(&11), Some(&900));
     }
 }

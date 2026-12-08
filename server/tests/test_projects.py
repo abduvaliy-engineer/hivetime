@@ -169,7 +169,15 @@ def test_owner_adds_a_task_to_a_project(client, owner):
 
     assert response.status_code == 201
     task = response.json()
-    assert task == {"id": task["id"], "project_id": id, "name": "Design", "archived": False}
+    assert task == {
+        "id": task["id"],
+        "project_id": id,
+        "name": "Design",
+        "archived": False,
+        "description": None,
+        "created_at": task["created_at"],
+        "updated_at": task["created_at"],
+    }
     assert list_projects(client, owner)[0]["tasks"] == [task]
 
 
@@ -179,13 +187,14 @@ def test_create_task_rejects_a_blank_name(client, owner):
     assert response.status_code == 422
 
 
-def test_member_cannot_add_a_task(client, owner, member):
+def test_member_adds_a_task(client, owner, member):
+    # Q55 reverses the earlier Owner-only rule: Members add tasks from the desktop app, as in Hubstaff.
     id = project_id(client, owner)
 
     response = create_task(client, member, id)
 
-    assert response.status_code == 403
-    assert list_projects(client, owner)[0]["tasks"] == []
+    assert response.status_code == 201
+    assert [task["name"] for task in list_projects(client, owner)[0]["tasks"]] == ["Design"]
 
 
 def test_create_task_answers_404_for_an_unknown_project(client, owner):
