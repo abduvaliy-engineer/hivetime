@@ -1,0 +1,21 @@
+name: hivetime
+
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: sqlite:////data/hivetime.db
+    ports:
+      # Loopback by default so the server is never published beyond the host by accident.
+      - "${BIND_ADDR:-127.0.0.1}:8300:8300"
+    volumes:
+      - data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8300/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  data:

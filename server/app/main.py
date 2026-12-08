@@ -2,4 +2,7 @@
 
 from fastapi import FastAPI
 
-app = FastAPI()
+from app.routers import health
+
+app = FastAPI(title="hivetime")
+app.include_router(health.router)
