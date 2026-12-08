@@ -1,12 +1,44 @@
-"""ORM models for organizations, users, login tokens, projects and tasks."""
+"""ORM models for organizations, users, login tokens, projects, tasks and time entries."""
 
 import enum
-from datetime import datetime
+import uuid
+from datetime import UTC, datetime
 
-from sqlalchemy import ForeignKey, func
+from sqlalchemy import DateTime, Dialect, ForeignKey, TypeDecorator, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
+
+
+class UtcDateTime(TypeDecorator[datetime]):
+    """A moment in time, stored as naive UTC because SQLite keeps no timezone."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        """Turn an aware datetime into naive UTC for storage.
+
+        Args:
+            value: The aware datetime to store, if any.
+            dialect: Database dialect in use.
+
+        Returns:
+            The same moment as naive UTC.
+        """
+        return value and value.astimezone(UTC).replace(tzinfo=None)
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        """Mark a stored datetime as UTC again.
+
+        Args:
+            value: The naive UTC datetime read from the database, if any.
+            dialect: Database dialect in use.
+
+        Returns:
+            The same moment as an aware UTC datetime.
+        """
+        return value and value.replace(tzinfo=UTC)
 
 
 class Role(enum.StrEnum):
@@ -71,3 +103,18 @@ class Task(Base):
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"))
     name: Mapped[str]
     archived: Mapped[bool] = mapped_column(default=False)
+
+
+class TimeEntry(Base):
+    """One continuous stretch of tracked time on a task, from start to stop."""
+
+    __tablename__ = "time_entries"
+    # The desktop app makes up client_id, so a repeated sync upload hits this constraint instead of duplicating the entry.
+    __table_args__ = (UniqueConstraint("user_id", "client_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[uuid.UUID]
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
+    started_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    stopped_at: Mapped[datetime] = mapped_column(UtcDateTime)

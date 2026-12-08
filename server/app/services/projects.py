@@ -37,6 +37,28 @@ def _project(session: Session, organization_id: int, project_id: int) -> Project
     return project
 
 
+def find_task(session: Session, organization_id: int, task_id: int) -> Task:
+    """Find a task inside an organization.
+
+    Args:
+        session: Database session.
+        organization_id: Organization the task's project must belong to.
+        task_id: Id of the task.
+
+    Returns:
+        The task.
+
+    Raises:
+        TaskNotFound: If the id is unknown or belongs to another organization.
+    """
+    task = session.scalar(
+        select(Task).join(Project).where(Task.id == task_id, Project.organization_id == organization_id)
+    )
+    if task is None:
+        raise TaskNotFound(task_id)
+    return task
+
+
 def _edit(session: Session, row: Any, changes: dict[str, Any]) -> None:
     """Apply changes to a project or task and store them.
 
@@ -141,10 +163,6 @@ def edit_task(session: Session, organization_id: int, task_id: int, changes: dic
     Raises:
         TaskNotFound: If the id is unknown or belongs to another organization.
     """
-    task = session.scalar(
-        select(Task).join(Project).where(Task.id == task_id, Project.organization_id == organization_id)
-    )
-    if task is None:
-        raise TaskNotFound(task_id)
+    task = find_task(session, organization_id, task_id)
     _edit(session, task, changes)
     return task
