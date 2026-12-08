@@ -481,4 +481,13 @@ mod tests {
         };
         assert!(message.contains(&url), "{message}");
     }
+
+    #[test]
+    fn login_with_a_malformed_email_says_to_check_it() {
+        let (url, _server) = fake_server("422 Unprocessable Entity", r#"{"detail": []}"#);
+        assert_eq!(
+            login(&url, "not-an-email", "secret-pass"),
+            Err(ApiError::Other("Check the email address".into()))
+        );
+    }
 }

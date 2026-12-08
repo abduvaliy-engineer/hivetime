@@ -71,6 +71,7 @@ mod tests {
         Config {
             server_url: "http://localhost:8300".into(),
             token: Some("tok-123".into()),
+            account: Some("ada@example.com".into()),
         }
     }
 
@@ -127,5 +128,30 @@ mod tests {
     #[test]
     fn path_is_the_hivetime_config_file() {
         assert!(path().ends_with("hivetime/config.json"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_is_created_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = temp_dir("mode-new").join("config.json");
+        let _ = fs::remove_file(&path);
+        sample().save(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn save_leaves_no_temporary_file_behind() {
+        let dir = temp_dir("atomic");
+        sample().save(&dir.join("config.json")).unwrap();
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["config.json"]);
     }
 }

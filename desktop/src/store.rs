@@ -539,4 +539,60 @@ mod tests {
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].client_id, "3e75626a-9aaa-4395-ad52-07bf974bb1e5");
     }
+
+    #[test]
+    fn an_entry_belongs_to_the_account_it_was_started_under() {
+        let mut store = Store::open(&db_path("account")).unwrap();
+        store.set_account(Some("ada@example.com"));
+        store.start(11, 1000).unwrap();
+        store.stop(1060).unwrap();
+        assert_eq!(store.unsynced().unwrap().len(), 1);
+        store.set_account(Some("bob@example.com"));
+        assert_eq!(store.unsynced().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn entries_from_before_accounts_go_to_whoever_logs_in() {
+        let path = db_path("account-legacy");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // The table as the sync PR left it: user_version 1, no account column.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE time_entries (
+                     client_id TEXT PRIMARY KEY,
+                     task_id INTEGER NOT NULL,
+                     started_at INTEGER NOT NULL,
+                     stopped_at INTEGER,
+                     synced INTEGER NOT NULL DEFAULT 0
+                 );
+                 INSERT INTO time_entries VALUES ('3e75626a-9aaa-4395-ad52-07bf974bb1e5', 11, 1000, 1060, 0);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        let mut store = Store::open(&path).unwrap();
+        store.set_account(Some("ada@example.com"));
+        assert_eq!(store.unsynced().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn clear_projects_empties_the_cache() {
+        let store = Store::open(&db_path("clear")).unwrap();
+        store.save_projects(&sample()).unwrap();
+        store.clear_projects().unwrap();
+        assert_eq!(store.projects().unwrap(), vec![]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_database_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = db_path("mode");
+        Store::open(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }
