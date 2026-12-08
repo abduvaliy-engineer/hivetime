@@ -1,11 +1,11 @@
 """Dashboard views of tracked time."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime, time, timedelta, tzinfo
 
 from sqlalchemy.orm import Session
 
-from app.models import TimeEntry, TimeEntryChange, User
+from app.models import TimeEntry, TimeEntryChange, User, active_seconds
 from app.services import time_entries
 
 
@@ -44,9 +44,46 @@ def _seconds_per_day(entry: TimeEntry, start: datetime, stop: datetime, timezone
     return by_day
 
 
+class Day:
+    """Tracked and active seconds of one member on one day."""
+
+    def __init__(self) -> None:
+        """Start a day with nothing tracked."""
+        self.tracked = 0.0
+        # Only time from entries whose activity was measured; a percent of unmeasured time would be made up.
+        self.measured = 0.0
+        self.active = 0.0
+
+    @property
+    def percent(self) -> int | None:
+        """Activity % of the measured time.
+
+        Returns:
+            0 to 100, or None when no measured time exists.
+        """
+        return round(100 * self.active / self.measured) if self.measured else None
+
+
+def total(days: Iterable[Day]) -> Day:
+    """Add days up, for the week's total.
+
+    Args:
+        days: The days.
+
+    Returns:
+        One day holding all of them.
+    """
+    week = Day()
+    for day in days:
+        week.tracked += day.tracked
+        week.measured += day.measured
+        week.active += day.active
+    return week
+
+
 def week_of_hours(
     session: Session, user: User, first_day: date, timezone: tzinfo
-) -> tuple[Sequence[TimeEntry], dict[str, dict[date, float]], Sequence[TimeEntryChange]]:
+) -> tuple[Sequence[TimeEntry], dict[str, dict[date, Day]], Sequence[TimeEntryChange]]:
     """Collect seven days of time entries, add them up per member per day, and list that week's changes.
 
     Args:
@@ -56,15 +93,20 @@ def week_of_hours(
         timezone: Timezone of the viewer, which decides where a day starts.
 
     Returns:
-        The entries that ran in those days (newest first), the tracked seconds by member label and day
-        (an entry over midnight counts on both days), and the edits and deletes made in those days.
+        The entries that ran in those days (newest first), the tracked and active seconds by member label
+        and day (an entry over midnight counts on both days), and the edits and deletes made in those days.
     """
     start = datetime.combine(first_day, time(), timezone)
     stop = datetime.combine(first_day + timedelta(days=7), time(), timezone)
     entries = time_entries.list_entries(session, user, start, stop)
-    seconds: dict[str, dict[date, float]] = {}
+    days: dict[str, dict[date, Day]] = {}
     for entry in entries:
-        by_day = seconds.setdefault(label(entry.user), {})
+        by_day = days.setdefault(label(entry.user), {})
         for day, tracked in _seconds_per_day(entry, start, stop, timezone).items():
-            by_day[day] = by_day.get(day, 0) + tracked
-    return entries, seconds, time_entries.list_changes(session, user, start, stop)
+            stats = by_day.setdefault(day, Day())
+            stats.tracked += tracked
+            if entry.activity_known:
+                stats.measured += tracked
+                day_start = datetime.combine(day, time(), timezone)
+                stats.active += active_seconds(entry, day_start, day_start + timedelta(days=1))
+    return entries, days, time_entries.list_changes(session, user, start, stop)

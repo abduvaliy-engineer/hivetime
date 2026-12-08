@@ -33,6 +33,24 @@
 - Q33: Review fixes written by Opus (not Fable) to save the user's Fable usage: #9 server, #10 desktop.
 - Q34: Merged #9, #8, #10 in that order.
 - Q35/Q36: Logo made with the ElevenLabs image API (gpt-image-2); option 1, a honeycomb cell with a clock face, in honey yellow on #111. Window icon and dashboard favicon/header.
+- Q37: Deployed to dev-acad-kr-s1 as `academy`, bound to 100.100.2.30:8300; compose subnet pinned to 172.16.30.0/24 (PR #12).
+- Q38/Q20 overturned by Q39: activity comes from Hyprland's input-idle signal (ext-idle-notify v2, 1 s), as in abduvaliy-engineer/hubstaff-omarchy-activity. No /dev/input, no `input` group.
+- Q40: Idle detection and activity % are one phase.
+- Q41: Activity % = seconds with input / seconds tracked, per 10-minute clock block.
+- Q42: Activity blocks upload inside the time entry upload; `activity: null` means not measured.
+- Q43: After 5 min without input: Keep / Drop and continue / Drop and stop; the timer runs until answered.
+- Q44: Idle limit fixed at 5 minutes for now.
+- Q45: Dashboard shows activity % per day and per entry.
+- Q46: Opus writes the code, not Fable.
+- Q47: Keep hivetime (A); solidtime is only a reference.
+- Q48: Reuse solidtime's (AGPL) layout, frames and some flows only, rebuilt in our own code with HumbleBee colors. No copied code or styles.
+- Q49 overturned by Q49b: only the desktop app must be Rust. Web dashboard is React + Vite + shadcn/ui + Recharts in `web/`, built to static files served by FastAPI (one service, one image).
+- Q50: Web pages: Dashboard, Time, Projects, Members. No Clients, Tags, Calendar, Timesheet, Import, Billing or web timer.
+- Q51: Dashboard cards: Last 7 days (hours + activity %), Team now, Recently tracked tasks, This week table, Changes with reasons. No heatmap.
+- Q52: Finish the idle + activity branch (real run) before the redesign.
+- Q53: The API accepts the httpOnly login cookie too; Origin check covers cookie writes to /api.
+- Q54: Jinja2 pages are deleted once the React pages replace them.
+- Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
 - Design: HumbleBee AI website colors and fonts, see docs/DESIGN.md.
 
 ## Spike results

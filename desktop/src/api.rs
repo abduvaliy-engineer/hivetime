@@ -47,6 +47,14 @@ pub struct Project {
     pub tasks: Vec<Task>,
 }
 
+/// Seconds with keyboard or mouse input in one 10-minute block.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ActivityBlock {
+    /// UTC, on a 10-minute mark.
+    pub block_start: String,
+    pub active_seconds: i64,
+}
+
 /// A finished time entry as `POST /api/time-entries` takes it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TimeEntry {
@@ -55,6 +63,8 @@ pub struct TimeEntry {
     /// UTC, like `2026-12-08T11:00:00Z`.
     pub started_at: String,
     pub stopped_at: String,
+    /// None when there was no idle source to measure input with.
+    pub activity: Option<Vec<ActivityBlock>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -400,6 +410,7 @@ mod tests {
             task_id: 11,
             started_at: "2026-12-08T11:00:00Z".into(),
             stopped_at: "2026-12-08T11:01:00Z".into(),
+            activity: None,
         }
     }
 
@@ -420,7 +431,28 @@ mod tests {
                 "task_id": 11,
                 "started_at": "2026-12-08T11:00:00Z",
                 "stopped_at": "2026-12-08T11:01:00Z",
+                "activity": null,
             })
+        );
+    }
+
+    #[test]
+    fn upload_entry_sends_its_activity_blocks() {
+        let (url, server) = fake_server("201 Created", STORED);
+        let blocks = vec![ActivityBlock {
+            block_start: "2026-12-08T11:00:00Z".into(),
+            active_seconds: 42,
+        }];
+        let entry = TimeEntry {
+            activity: Some(blocks),
+            ..entry()
+        };
+        upload_entry(&url, "tok-123", &entry).unwrap();
+        let request = server.join().unwrap();
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(
+            body["activity"],
+            json!([{"block_start": "2026-12-08T11:00:00Z", "active_seconds": 42}])
         );
     }
 

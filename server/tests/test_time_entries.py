@@ -59,6 +59,7 @@ def test_sync_uploads_a_time_entry_on_a_task(client, member, task):  # noqa: F81
         "task_id": task,
         "started_at": START,
         "stopped_at": STOP,
+        "activity_percent": None,
     }
     assert list_entries(client, member) == [entry]
 

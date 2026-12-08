@@ -23,6 +23,7 @@ router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=Path(__file__).parent.parent / "templates")
 templates.env.filters["hours"] = lambda seconds: f"{int(seconds) // 3600}:{int(seconds) % 3600 // 60:02d}"
 templates.env.filters["person"] = dashboard.label
+templates.env.filters["total"] = dashboard.total
 
 
 def viewer_timezone(tz: Annotated[str, Cookie()] = "UTC") -> ZoneInfo:
@@ -152,7 +153,7 @@ def hours_page(
         The hours page.
     """
     first_day = start or datetime.now(timezone).date() - timedelta(days=6)
-    entries, seconds, changes = dashboard.week_of_hours(session, user, first_day, timezone)
+    entries, days, changes = dashboard.week_of_hours(session, user, first_day, timezone)
     context = {
         "user": user,
         "timezone": timezone,
@@ -160,7 +161,7 @@ def hours_page(
         "previous": first_day - timedelta(days=7),
         "next": first_day + timedelta(days=7),
         "entries": entries,
-        "seconds": seconds,
+        "members": days,
         "changes": changes,
     }
     return templates.TemplateResponse(request, "hours.html", context)

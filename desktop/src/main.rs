@@ -1,15 +1,19 @@
 //! hivetime desktop app: log in to the server, pick a task and track time on it.
 
+mod activity;
 mod api;
 mod config;
 mod store;
 mod theme;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use activity::{IDLE_LIMIT, IdleAnswer, IdleEvent, Meter};
 use api::{ApiError, Project, TimeEntry, User};
 use config::Config;
 use eframe::egui;
@@ -44,6 +48,15 @@ struct App {
     uploads: std::vec::IntoIter<TimeEntry>,
     /// Unix second the next sync round is due at.
     sync_at: i64,
+    /// Measures input while an idle source exists; None means no activity is claimed.
+    meter: Option<Meter>,
+    idle_events: Option<Receiver<IdleEvent>>,
+    /// An idle span of 5 minutes or more waiting for Keep or Drop (Q43).
+    idle_prompt: Option<(i64, i64)>,
+    /// Unix second the active seconds are next written to disk.
+    flush_at: i64,
+    /// Read by the idle thread, which notifies even while the window is hidden.
+    timer_on: Arc<AtomicBool>,
 }
 
 impl App {
@@ -51,6 +64,9 @@ impl App {
         let mut store = Store::open(&store_path)?;
         let config = Config::load(&config_path);
         store.set_account(config.account.as_deref());
+        // shortcut: an entry left running by a crash goes on and counts the time the app was down; sleep is covered by the idle prompt.
+        let running = store.running()?;
+        let timer_on = Arc::new(AtomicBool::new(running.is_some()));
         Ok(Self {
             config,
             config_path,
@@ -61,13 +77,94 @@ impl App {
             projects: store.projects()?,
             project: None,
             task: None,
-            // shortcut: an entry left running by a crash, or while the laptop sleeps, goes on and counts that time; end it at a last-seen time once idle detection (phase 2) records one.
-            running: store.running()?,
+            running,
             store,
             pending: None,
             uploads: Vec::new().into_iter(),
             sync_at: 0,
+            meter: None,
+            idle_events: None,
+            idle_prompt: None,
+            flush_at: 0,
+            timer_on,
         })
+    }
+
+    /// Starts measuring input; called once an idle source is listening.
+    fn enable_activity(&mut self, now: i64) {
+        self.meter = Some(Meter::new(now));
+        self.store.set_tracks_activity(true);
+    }
+
+    /// Writes the seconds with input since the last write to the running entry's blocks.
+    ///
+    /// Held back while the idle question is open: the answer decides which entry they belong to.
+    fn flush_activity(&mut self, now: i64) {
+        if self.idle_prompt.is_some() {
+            return;
+        }
+        let Some(meter) = self.meter.as_mut() else {
+            return;
+        };
+        for (from, to) in meter.take(now) {
+            for (block, seconds) in activity::split(from, to) {
+                if let Err(e) = self.store.add_active(block, seconds) {
+                    self.message = format!("Could not save the activity: {e}");
+                }
+            }
+        }
+    }
+
+    /// Applies what the compositor reported about input.
+    fn on_idle(&mut self, event: IdleEvent) {
+        let Some(meter) = self.meter.as_mut() else {
+            return;
+        };
+        match event {
+            IdleEvent::Idle(at) => meter.idled(at),
+            IdleEvent::Resumed(at) => {
+                let span = meter.resumed(at);
+                let started = self.running.as_ref().map(|running| running.started_at);
+                if let (Some((since, back)), Some(started), None) =
+                    (span, started, self.idle_prompt)
+                {
+                    let since = since.max(started);
+                    if back - since >= IDLE_LIMIT {
+                        // Input before the break belongs to the running entry whatever the answer.
+                        self.flush_activity(back);
+                        self.idle_prompt = Some((since, back));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keeps or drops the idle span the user was asked about.
+    fn answer_idle(&mut self, answer: IdleAnswer, now: i64) {
+        let Some((since, back)) = self.idle_prompt.take() else {
+            return;
+        };
+        let task = self.running.as_ref().map(|running| running.task_id);
+        let result = match (answer, task) {
+            (IdleAnswer::Keep, _) | (_, None) => Ok(()),
+            (IdleAnswer::DropAndContinue, Some(task)) => self.store.stop(since).and_then(|()| {
+                self.running = Some(self.store.start(task, back)?);
+                Ok(())
+            }),
+            (IdleAnswer::DropAndStop, Some(_)) => self.store.stop(since).map(|()| {
+                self.running = None;
+                // Input since the break belongs to no entry now.
+                if let Some(meter) = self.meter.as_mut() {
+                    meter.take(now);
+                }
+            }),
+        };
+        if let Err(e) = result {
+            self.message = format!("Could not save the time entry: {e}");
+        }
+        self.timer_on
+            .store(self.running.is_some(), Ordering::Relaxed);
+        self.sync_at = 0;
     }
 
     /// Starts a time entry on the picked task.
@@ -75,14 +172,20 @@ impl App {
         let Some(task_id) = self.task else {
             return;
         };
+        // Input so far belongs to the entry that was running, if any.
+        self.flush_activity(now);
         match self.store.start(task_id, now) {
             Ok(running) => self.running = Some(running),
             Err(e) => self.message = format!("Could not save the time entry: {e}"),
         }
+        self.timer_on
+            .store(self.running.is_some(), Ordering::Relaxed);
     }
 
     /// Stops the running time entry.
     fn stop_timer(&mut self, now: i64) {
+        self.flush_activity(now);
+        self.timer_on.store(false, Ordering::Relaxed);
         match self.store.stop(now) {
             Ok(()) => {
                 self.running = None;
@@ -286,6 +389,35 @@ impl App {
 
     /// The running time entry with Stop, or the project and task to pick with Start.
     fn timer(&mut self, ui: &mut egui::Ui) {
+        if let Some((since, back)) = self.idle_prompt {
+            ui.label(
+                egui::RichText::new(format!(
+                    "You were idle {} min ({} to {}).",
+                    (back - since) / 60,
+                    local_time(since),
+                    local_time(back)
+                ))
+                .strong(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let keep = egui::RichText::new("Keep")
+                    .strong()
+                    .color(theme::PRIMARY_FG);
+                if ui
+                    .add(egui::Button::new(keep).fill(theme::PRIMARY))
+                    .clicked()
+                {
+                    self.answer_idle(IdleAnswer::Keep, now());
+                }
+                if ui.button("Drop and continue").clicked() {
+                    self.answer_idle(IdleAnswer::DropAndContinue, now());
+                }
+                if ui.button("Drop and stop").clicked() {
+                    self.answer_idle(IdleAnswer::DropAndStop, now());
+                }
+            });
+            ui.separator();
+        }
         if let Some(running) = &self.running {
             ui.label(self.task_label(running.task_id));
             // The one bold element of the window: the running clock in honey yellow.
@@ -336,6 +468,23 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let events: Vec<_> = self
+            .idle_events
+            .iter()
+            .flat_map(Receiver::try_iter)
+            .collect();
+        let asked = self.idle_prompt.is_some();
+        for event in events {
+            self.on_idle(event);
+        }
+        if !asked && self.idle_prompt.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if now() >= self.flush_at {
+            // shortcut: active seconds reach the disk once a minute, so a crash loses up to a minute of them.
+            self.flush_activity(now());
+            self.flush_at = now() + SYNC_EVERY;
+        }
         match self.pending.as_ref().map(Receiver::try_recv) {
             Some(Ok(reply)) => {
                 self.pending = None;
@@ -363,6 +512,18 @@ impl eframe::App for App {
         // A closed app tracks nothing, so the time entry ends here.
         self.stop_timer(now());
     }
+}
+
+/// A Unix second as the local `HH:MM` the user sees on their clock.
+fn local_time(seconds: i64) -> String {
+    // shortcut: no timezone crate; `date` turns the second into local time, fine for a prompt shown at a human pace.
+    std::process::Command::new("date")
+        .args(["-d", &format!("@{seconds}"), "+%H:%M"])
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.trim().to_string())
+        .unwrap_or_else(|| clock(seconds % 86_400)[..5].to_string())
 }
 
 /// Tracked seconds as `HH:MM:SS`.
@@ -401,7 +562,33 @@ fn main() -> eframe::Result {
         native_options(),
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(App::new(config::path(), store::path())?))
+            let mut app = App::new(config::path(), store::path())?;
+            let (ctx, timer_on) = (cc.egui_ctx.clone(), app.timer_on.clone());
+            let mut idle_since = None;
+            let events = activity::watch(move |event| {
+                ctx.request_repaint();
+                // A hidden window gets no frames, so the idle thread tells the user itself.
+                match event {
+                    IdleEvent::Idle(at) => idle_since = Some(at),
+                    IdleEvent::Resumed(at) => {
+                        let away = idle_since.take().map_or(0, |since| at - since);
+                        if away >= IDLE_LIMIT && timer_on.load(Ordering::Relaxed) {
+                            let text = format!(
+                                "You were idle {} min. Open hivetime to keep or drop it.",
+                                away / 60
+                            );
+                            let _ = std::process::Command::new("notify-send")
+                                .args(["hivetime", &text])
+                                .spawn();
+                        }
+                    }
+                }
+            });
+            if let Some(events) = events {
+                app.idle_events = Some(events);
+                app.enable_activity(now());
+            }
+            Ok(Box::new(app))
         }),
     )
 }
@@ -976,5 +1163,128 @@ mod tests {
         // With vsync on, eglSwapBuffers waited for a frame callback Hyprland did not send,
         // so the window stopped answering pings and got the "not responding" dialog.
         assert!(!native_options().vsync);
+    }
+
+    /// An app with an idle source whose timer was started on task 11 at second 1000.
+    fn watched(name: &str) -> App {
+        let mut app = app(name, Some("tok-123"));
+        app.enable_activity(1000);
+        app.task = Some(11);
+        app.start_timer(1000);
+        app
+    }
+
+    #[test]
+    fn a_short_break_asks_nothing() {
+        let mut app = watched("short-idle");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_100 + 299));
+        assert_eq!(app.idle_prompt, None);
+    }
+
+    #[test]
+    fn five_minutes_without_input_asks_what_to_do_with_them() {
+        let mut app = watched("long-idle");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        assert_eq!(app.idle_prompt, Some((1_100, 1_400)));
+    }
+
+    #[test]
+    fn idle_with_no_timer_running_asks_nothing() {
+        let mut app = app("idle-no-timer", Some("tok-123"));
+        app.enable_activity(1000);
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(2_000));
+        assert_eq!(app.idle_prompt, None);
+    }
+
+    #[test]
+    fn keep_leaves_the_entry_running() {
+        let mut app = watched("idle-keep");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::Keep, 1_420);
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(stored(&app).entries().unwrap().len(), 1);
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(1000));
+    }
+
+    #[test]
+    fn drop_and_continue_cuts_the_idle_time_out() {
+        let mut app = watched("idle-continue");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::DropAndContinue, 1_420);
+        let entries = stored(&app).entries().unwrap();
+        assert_eq!(entries[0].stopped_at, Some(1_100));
+        assert_eq!(
+            (
+                entries[1].task_id,
+                entries[1].started_at,
+                entries[1].stopped_at
+            ),
+            (11, 1_400, None)
+        );
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(1_400));
+    }
+
+    #[test]
+    fn drop_and_stop_ends_the_entry_where_idle_began() {
+        let mut app = watched("idle-stop");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::DropAndStop, 1_420);
+        let entries = stored(&app).entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].stopped_at, Some(1_100));
+        assert_eq!(app.running, None);
+    }
+
+    /// Active seconds per block of the oldest waiting entry.
+    fn activity_of_first(app: &App) -> Option<Vec<i64>> {
+        let entry = stored(app).unsynced().unwrap().remove(0);
+        entry.activity.map(|blocks| {
+            blocks
+                .into_iter()
+                .map(|block| block.active_seconds)
+                .collect()
+        })
+    }
+
+    #[test]
+    fn stopping_saves_the_active_seconds() {
+        let mut app = watched("activity-stop");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_150));
+        app.stop_timer(1_180);
+        // 1000 to 1100 and 1150 to 1180, all inside the 600 to 1200 block.
+        assert_eq!(activity_of_first(&app), Some(vec![130]));
+    }
+
+    #[test]
+    fn input_while_the_question_is_open_goes_to_the_entry_that_goes_on() {
+        let mut app = watched("activity-continue");
+        app.on_idle(IdleEvent::Idle(1_100));
+        app.on_idle(IdleEvent::Resumed(1_400));
+        app.answer_idle(IdleAnswer::DropAndContinue, 1_420);
+        app.stop_timer(1_500);
+        // First entry: 1000 to 1100 active. Second: 1400 to 1500 active.
+        assert_eq!(activity_of_first(&app), Some(vec![100]));
+        let second = stored(&app).unsynced().unwrap().remove(1);
+        let seconds: Vec<_> = second
+            .activity
+            .unwrap()
+            .into_iter()
+            .map(|b| b.active_seconds)
+            .collect();
+        assert_eq!(seconds, [100]);
+    }
+
+    #[test]
+    fn without_an_idle_source_no_activity_is_claimed() {
+        let mut app = tracking("activity-none");
+        app.stop_timer(1_180);
+        assert_eq!(activity_of_first(&app), None);
     }
 }

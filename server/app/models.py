@@ -2,7 +2,7 @@
 
 import enum
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import DateTime, Dialect, ForeignKey, TypeDecorator, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -134,6 +134,56 @@ class TimeEntry(Base):
     stopped_at: Mapped[datetime] = mapped_column(UtcDateTime)
     # Set instead of deleting the row, so a re-sent upload of the same client_id cannot bring the entry back.
     deleted_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    # False when the app had no idle source, so "no blocks" means unknown rather than 0%.
+    activity_known: Mapped[bool] = mapped_column(default=False)
+    activity: Mapped[list["ActivityBlock"]] = relationship(order_by="ActivityBlock.block_start")
+
+    @property
+    def activity_percent(self) -> int | None:
+        """Share of the entry's seconds that had keyboard or mouse input.
+
+        Returns:
+            0 to 100, or None when the app could not measure activity.
+        """
+        if not self.activity_known:
+            return None
+        tracked = (self.stopped_at - self.started_at).total_seconds()
+        return round(100 * active_seconds(self, self.started_at - BLOCK, self.stopped_at) / tracked)
+
+
+BLOCK = timedelta(minutes=10)
+
+
+def active_seconds(entry: TimeEntry, start: datetime, stop: datetime) -> float:
+    """Add up an entry's active seconds in the blocks that start inside a window.
+
+    Args:
+        entry: The time entry.
+        start: First moment of the window.
+        stop: Moment the window ends.
+
+    Returns:
+        The active seconds. A block counts at most the seconds the entry tracked in it,
+        so an entry shortened after upload never reports more input than time.
+    """
+    total = 0.0
+    for block in entry.activity:
+        if start <= block.block_start < stop:
+            tracked = min(block.block_start + BLOCK, entry.stopped_at) - max(block.block_start, entry.started_at)
+            total += min(block.active_seconds, max(tracked.total_seconds(), 0))
+    return total
+
+
+class ActivityBlock(Base):
+    """Seconds with keyboard or mouse input in one 10-minute block of a time entry (Q41, Q42)."""
+
+    __tablename__ = "activity_blocks"
+    __table_args__ = (UniqueConstraint("entry_id", "block_start"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entry_id: Mapped[int] = mapped_column(ForeignKey("time_entries.id"))
+    block_start: Mapped[datetime] = mapped_column(UtcDateTime)
+    active_seconds: Mapped[int]
 
 
 class ChangeAction(enum.StrEnum):

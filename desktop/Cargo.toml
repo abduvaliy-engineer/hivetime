@@ -15,3 +15,8 @@ serde_json = "1"
 # shortcut: http only because the server is reached over the tailnet, add the "rustls" feature when it gets https.
 ureq = { version = "3", default-features = false, features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
+
+# The input-idle signal of Hyprland (ext-idle-notify v2) for idle time and activity %.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
