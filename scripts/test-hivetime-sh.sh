@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end check of hivetime.sh against a throwaway HOME and a local origin clone; no network.
-set -euo pipefail
+# No pipefail: grep -q closes the pipe early and the writer's SIGPIPE would count as a failure.
+set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap '[ -n "${KEEP:-}" ] || rm -rf "$tmp"' EXIT
 
 export RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup} CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
 export HOME=$tmp/home

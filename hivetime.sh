@@ -41,8 +41,9 @@ need() {
     command -v "$1" >/dev/null 2>&1 || die "$1 is not installed. $2"
 }
 
+# Read from the install record: a build older than --version would open its window instead.
 installed_version() {
-    [ -x "$BIN" ] && "$BIN" --version 2>/dev/null || true
+    [ -f "$STAMP" ] && printf 'hivetime %s\n' "$(cut -d' ' -f3 "$STAMP")" || true
 }
 
 # Clones the source once, then only fetches, so updates do not download everything again.
@@ -115,8 +116,8 @@ install_ref() {
     install -Dm755 "$target/release/hivetime" "$BIN"
     install -Dm644 "$SRC_DIR/desktop/assets/logo-256.png" "$ICON"
     write_desktop_entry
-    printf '%s %s\n' "$ref" "$(git -C "$SRC_DIR" rev-parse --short HEAD)" >"$STAMP"
-    say "Installed $("$BIN" --version) to $BIN"
+    printf '%s %s %s\n' "$ref" "$(git -C "$SRC_DIR" rev-parse --short HEAD)" "$(cargo_version)" >"$STAMP"
+    say "Installed $(installed_version) to $BIN"
     pgrep -x hivetime >/dev/null 2>&1 && say "hivetime is running: restart it to use the new version."
     case ":$PATH:" in
         *":$HOME/.local/bin:"*) ;;
@@ -136,7 +137,7 @@ cmd_update() {
     local ref commit current
     ref=$(resolve_ref "")
     commit=$(git -C "$SRC_DIR" rev-parse --short "$ref^{commit}")
-    current=$(cat "$STAMP" 2>/dev/null || true)
+    current=$(cut -d' ' -f1,2 "$STAMP" 2>/dev/null || true)
     if [ "$current" = "$ref $commit" ]; then
         say "already up to date: $(installed_version) ($ref)"
         return
@@ -195,7 +196,15 @@ cmd_uninstall() {
 cmd_status() {
     if [ -x "$BIN" ]; then
         say "installed: $(installed_version) at $BIN"
-        [ -f "$STAMP" ] && say "release: $(cut -d' ' -f1 "$STAMP") (commit $(cut -d' ' -f2 "$STAMP"))"
+        if [ -f "$STAMP" ]; then
+            local ref commit _
+            read -r ref commit _ <"$STAMP"
+            if [[ $ref == v* ]]; then
+                say "release: $ref (commit $commit)"
+            else
+                say "release: none, built from the default branch (commit $commit)"
+            fi
+        fi
         pgrep -x hivetime >/dev/null 2>&1 && say "running: yes" || say "running: no"
     else
         say "hivetime is not installed"
