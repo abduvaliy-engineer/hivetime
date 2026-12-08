@@ -41,6 +41,17 @@ need() {
     command -v "$1" >/dev/null 2>&1 || die "$1 is not installed. $2"
 }
 
+# True when this user runs the installed binary; another copy (a dev build, a second install) does not count.
+app_running() {
+    local pid exe
+    for pid in $(pgrep -x -u "$(id -u)" hivetime); do
+        exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || continue
+        # A replaced binary reads "<path> (deleted)".
+        [ "${exe% (deleted)}" = "$BIN" ] && return 0
+    done
+    return 1
+}
+
 # Read from the install record: a build older than --version would open its window instead.
 installed_version() {
     [ -f "$STAMP" ] && printf 'hivetime %s\n' "$(cut -d' ' -f3 "$STAMP")" || true
@@ -118,7 +129,7 @@ install_ref() {
     write_desktop_entry
     printf '%s %s %s\n' "$ref" "$(git -C "$SRC_DIR" rev-parse --short HEAD)" "$(cargo_version)" >"$STAMP"
     say "Installed $(installed_version) to $BIN"
-    pgrep -x hivetime >/dev/null 2>&1 && say "hivetime is running: restart it to use the new version."
+    app_running && say "hivetime is running: restart it to use the new version."
     case ":$PATH:" in
         *":$HOME/.local/bin:"*) ;;
         *) say "Note: ~/.local/bin is not on your PATH; start hivetime from the app launcher or add it." ;;
@@ -171,7 +182,7 @@ cmd_uninstall() {
         esac
     done
     # A running app holds an open time entry; closing it stops the timer cleanly first.
-    pgrep -x hivetime >/dev/null 2>&1 && die "hivetime is running. Close it first so the running timer is stopped and saved."
+    app_running && die "hivetime is running. Close it first so the running timer is stopped and saved."
     rm -f "$BIN" "$DESKTOP_FILE" "$ICON" "$STAMP"
     rm -rf "$SRC_DIR"
     say "Removed the hivetime app."
@@ -205,7 +216,7 @@ cmd_status() {
                 say "release: none, built from the default branch (commit $commit)"
             fi
         fi
-        pgrep -x hivetime >/dev/null 2>&1 && say "running: yes" || say "running: no"
+        app_running && say "running: yes" || say "running: no"
     else
         say "hivetime is not installed"
     fi
