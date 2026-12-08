@@ -19,3 +19,10 @@ services:
 
 volumes:
   data:
+
+networks:
+  default:
+    ipam:
+      config:
+        # Pinned: on dev-acad-kr-s1 Docker picked 192.168.0.0/20, which the tailnet routes to another site, so the host could not reach the container.
+        - subnet: 172.16.30.0/24
