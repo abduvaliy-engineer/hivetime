@@ -218,7 +218,7 @@ class TimeEntryChange(Base):
 
 
 class Screenshot(Base):
-    """One image of the screen per 10-minute block of a time entry (Q98). The file lives on disk, named by id."""
+    """One image of the screen per 10-minute block of a time entry (Q102). The file lives on disk, named by id."""
 
     __tablename__ = "screenshots"
     # The desktop app makes up client_id, so a repeated sync upload hits this constraint instead of duplicating it.

@@ -1216,7 +1216,7 @@ struct Worker {
     config_path: PathBuf,
     /// Its own connection to the window's database.
     store: Store,
-    /// The block the next screenshot is planned for and its moment (Q98).
+    /// The block the next screenshot is planned for and its moment (Q102).
     next_shot: Option<(i64, i64)>,
 }
 
@@ -1229,7 +1229,7 @@ impl Worker {
         })
     }
 
-    /// Whether a screenshot is due: once per 10-minute block, at a random moment of its tracked part (Q98).
+    /// Whether a screenshot is due: once per 10-minute block, at a random moment of its tracked part (Q102).
     fn shot_due(&mut self, now: i64) -> bool {
         // The window starts and stops the timer; the worker sees it in the database.
         let Ok(Some(running)) = self.store.running() else {
@@ -1249,7 +1249,7 @@ impl Worker {
         due
     }
 
-    /// Takes a screenshot when one is due and queues it; false when capture failed or no entry ran then (Q99).
+    /// Takes a screenshot when one is due and queues it; false when capture failed or no entry ran then (Q103).
     fn shoot(
         &mut self,
         now: i64,
@@ -1261,7 +1261,7 @@ impl Worker {
         self.store.add_screenshot(now, &jpeg).map_err(local)
     }
 
-    /// Uploads the stopped time entries with their activity, then the screenshots of entries the server has (Q102).
+    /// Uploads the stopped time entries with their activity, then the screenshots of entries the server has (Q106).
     fn upload(&mut self) -> Result<(), ApiError> {
         // Read every round: the window logs in and out.
         let config = Config::load(&self.config_path);

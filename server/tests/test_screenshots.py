@@ -1,4 +1,4 @@
-"""Tests for screenshots: upload once per client id, who sees them, delete with a reason, 90-day prune (Q98 to Q102)."""
+"""Tests for screenshots: upload once per client id, who sees them, delete with a reason, 90-day prune (Q102 to Q106)."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -141,7 +141,7 @@ def test_a_screenshot_needs_a_login(client):
     assert upload_shot(client, {}).status_code == 401
 
 
-# Who sees them (Q100)
+# Who sees them (Q104)
 
 
 def test_the_owner_sees_everyones_screenshots_and_a_member_only_their_own(client, owner, member, task):  # noqa: F811
@@ -185,7 +185,7 @@ def test_the_list_needs_a_range_of_at_most_31_days(client, member, params):  # n
     assert client.get("/api/screenshots", params=params, headers=member).status_code == 422
 
 
-# Delete with a reason (Q100)
+# Delete with a reason (Q104)
 
 
 def test_delete_needs_a_reason(client, member, task):  # noqa: F811
@@ -264,7 +264,7 @@ def test_a_member_cannot_delete_someone_elses_screenshot(client, owner, member, 
     assert list_shots(client, owner) == [shot]
 
 
-# 90-day prune (Q101)
+# 90-day prune (Q105)
 
 
 def test_screenshots_older_than_90_days_are_pruned_on_upload_at_most_hourly(client, member, task, screenshot_dir, monkeypatch):  # noqa: F811

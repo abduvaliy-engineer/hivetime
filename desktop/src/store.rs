@@ -346,7 +346,7 @@ impl Store {
         Ok(added? == 1)
     }
 
-    /// The screenshots of the current account whose time entry the server has, oldest first (Q102).
+    /// The screenshots of the current account whose time entry the server has, oldest first (Q106).
     pub fn unsynced_screenshots(&self) -> rusqlite::Result<Vec<Screenshot>> {
         self.conn
             .prepare(

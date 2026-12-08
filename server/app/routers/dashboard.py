@@ -296,7 +296,7 @@ def delete_screenshot(
     user: User = Depends(dashboard_user),
     session: Session = Depends(get_session),
 ) -> Response:
-    """Delete a screenshot the user can see; its block's time stops counting (Q100).
+    """Delete a screenshot the user can see; its block's time stops counting (Q104).
 
     Args:
         request: The incoming request.

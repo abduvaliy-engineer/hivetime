@@ -1,4 +1,4 @@
-//! Screenshots: one per 10-minute block while the timer runs, all monitors in one JPEG (Q98, Q101).
+//! Screenshots: one per 10-minute block while the timer runs, all monitors in one JPEG (Q102, Q105).
 
 use std::process::Command;
 use std::thread;
@@ -7,7 +7,7 @@ use image::codecs::jpeg::JpegEncoder;
 
 use crate::activity::BLOCK;
 
-/// Captures wider than this are scaled down to it, keeping their shape (Q101).
+/// Captures wider than this are scaled down to it, keeping their shape (Q105).
 pub const WIDTH: u32 = 1280;
 
 /// A moment in the tracked part of a block, from `random`: the block itself, or from the timer's start on.
@@ -30,7 +30,7 @@ pub fn shrink(captured: &[u8]) -> Option<Vec<u8>> {
     Some(jpeg)
 }
 
-/// Captures every monitor as one image with grim and shrinks it; None when anything fails (Q99).
+/// Captures every monitor as one image with grim and shrinks it; None when anything fails (Q103).
 pub fn capture() -> Option<Vec<u8>> {
     // PPM is raw pixels, so nothing is compressed twice; grim stitches all outputs by default.
     let output = Command::new("grim")
@@ -43,7 +43,7 @@ pub fn capture() -> Option<Vec<u8>> {
     shrink(&output.stdout)
 }
 
-/// Tells the user a screenshot was taken (Q99).
+/// Tells the user a screenshot was taken (Q103).
 pub fn notify() {
     // Waited for on a thread of its own, so the UI never blocks and no zombie process is left.
     thread::spawn(|| {

@@ -1,4 +1,4 @@
-"""Screenshots: uploaded by sync, seen by their user and an Owner, deleted with a reason (Q98 to Q102)."""
+"""Screenshots: uploaded by sync, seen by their user and an Owner, deleted with a reason (Q102 to Q106)."""
 
 import os
 import uuid
@@ -55,7 +55,7 @@ def block_start(moment: datetime) -> datetime:
 
 
 def prune(session: Session, now: datetime) -> None:
-    """Delete screenshots older than 90 days with their files (Q101).
+    """Delete screenshots older than 90 days with their files (Q105).
 
     Args:
         session: Database session.
@@ -116,7 +116,7 @@ def upload(
 
 
 def _visible(user: User) -> Select[tuple[Screenshot]]:
-    """Select the screenshots a user may see and delete (Q100).
+    """Select the screenshots a user may see and delete (Q104).
 
     Args:
         user: The logged-in user.
@@ -203,7 +203,7 @@ def _split_off(session: Session, user: User, entry: TimeEntry, start: datetime, 
 
 
 def delete_screenshot(session: Session, user: User, shot_id: int, reason: str) -> None:
-    """Delete a screenshot and stop counting its block: the entry is trimmed, split or deleted (Q100).
+    """Delete a screenshot and stop counting its block: the entry is trimmed, split or deleted (Q104).
 
     Args:
         session: Database session.

@@ -1,4 +1,4 @@
-"""Screenshots: sync uploads them, their user and an Owner list, view and delete them (Q98 to Q102)."""
+"""Screenshots: sync uploads them, their user and an Owner list, view and delete them (Q102 to Q106)."""
 
 import uuid
 from collections.abc import Sequence

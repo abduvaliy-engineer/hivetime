@@ -104,12 +104,12 @@
 - Q93: Releases follow SemVer as git tags `vX.Y.Z` matching `desktop/Cargo.toml`. 0.x releases until the web dashboard ships, then 1.0.0. Steps in `docs/RELEASING.md`.
 - Q94: `hivetime.sh` commands: install [version], uninstall [--purge], update, status, version. Uninstall keeps the config and the local time entries unless `--purge`.
 - Design: HumbleBee AI website colors and fonts, see docs/DESIGN.md.
-- Q97: Kanban/agent workers run Opus (`claude-opus-5-5`), not Fable 5.2, until Abduvaliy says otherwise.
-- Q98: Screenshots now (overrides Q3's "later"): while the timer runs the desktop app takes 1 screenshot per 10-minute clock block at a random moment inside the block (only the tracked part of the block).
-- Q99: Each capture shows a desktop notification "Screenshot taken" (`notify-send`, no thumbnail). If capture fails, no notification and nothing uploaded; never block the timer.
-- Q100: The Owner sees everyone's screenshots, a Member only their own. A Member (and the Owner) may delete a screenshot with a required reason; that 10-minute block's tracked time then stops counting: the time entry is cut around the block (trim, or split into two entries) and recorded as a Change with the reason, reusing the edit/delete-with-reason machinery. Activity blocks in the cut range go too.
-- Q101: Capture = all monitors stitched into one image (grim's default on Wayland/Hyprland), stored as JPEG about 1280 px wide; kept 90 days on the server, then deleted.
-- Q102: Screenshots upload offline-first like time entries: saved locally, uploaded by the sync loop after their time entry, idempotent by a client id; the local file is deleted once the server has it.
+- Q101: Kanban/agent workers run Opus (`claude-opus-5-5`), not Fable 5.2, until Abduvaliy says otherwise.
+- Q102: Screenshots now (overrides Q3's "later"): while the timer runs the desktop app takes 1 screenshot per 10-minute clock block at a random moment inside the block (only the tracked part of the block).
+- Q103: Each capture shows a desktop notification "Screenshot taken" (`notify-send`, no thumbnail). If capture fails, no notification and nothing uploaded; never block the timer.
+- Q104: The Owner sees everyone's screenshots, a Member only their own. A Member (and the Owner) may delete a screenshot with a required reason; that 10-minute block's tracked time then stops counting: the time entry is cut around the block (trim, or split into two entries) and recorded as a Change with the reason, reusing the edit/delete-with-reason machinery. Activity blocks in the cut range go too.
+- Q105: Capture = all monitors stitched into one image (grim's default on Wayland/Hyprland), stored as JPEG about 1280 px wide; kept 90 days on the server, then deleted.
+- Q106: Screenshots upload offline-first like time entries: saved locally, uploaded by the sync loop after their time entry, idempotent by a client id; the local file is deleted once the server has it.
 
 ## Spike results
 - egui 0.33 (glow) on Hyprland: 29 MB RssAnon, 72 MB PSS, 125 MB RSS (RSS is mostly shared Mesa/GL libs). Release binary 16 MB.
