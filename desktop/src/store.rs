@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
-use crate::api::{ActivityBlock, Project, TimeEntry};
+use crate::api::{ActivityBlock, Project, Screenshot, TimeEntry};
 
 /// The time entry the timer is running on.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +32,8 @@ pub struct Store {
     account: Option<String>,
     /// Whether an idle source measures input, so new entries carry activity data.
     tracks_activity: bool,
+    /// Where screenshots wait for upload, beside the database.
+    shots_dir: PathBuf,
 }
 
 /// Where the database lives, `~/.local/share/hivetime/hivetime.db` on Linux.
@@ -101,10 +103,23 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 3 {
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE screenshots (
+                     client_id TEXT PRIMARY KEY,
+                     entry_client_id TEXT NOT NULL,
+                     taken_at INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 4;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self {
             conn,
             account: None,
             tracks_activity: false,
+            shots_dir: path.with_file_name("screenshots"),
         })
     }
 
@@ -296,6 +311,68 @@ impl Store {
             "UPDATE time_entries SET synced = 1 WHERE client_id = ?1",
             [client_id],
         )?;
+        Ok(())
+    }
+
+    fn shot_path(&self, client_id: &str) -> PathBuf {
+        self.shots_dir.join(format!("{client_id}.jpg"))
+    }
+
+    /// Saves a screenshot for the entry that ran at `taken_at`; false (and no file) when none did.
+    pub fn add_screenshot(&self, taken_at: i64, jpeg: &[u8]) -> rusqlite::Result<bool> {
+        let client_id = Uuid::new_v4().to_string();
+        let file = self.shot_path(&client_id);
+        let saved = fs::create_dir_all(&self.shots_dir).and_then(|()| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Screenshots show whatever was on screen: only the user may read them.
+                fs::set_permissions(&self.shots_dir, fs::Permissions::from_mode(0o700))?;
+            }
+            fs::write(&file, jpeg)
+        });
+        saved.map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+        // The timer may have stopped while grim was capturing, then no entry takes the screenshot.
+        let added = self.conn.execute(
+            "INSERT INTO screenshots (client_id, entry_client_id, taken_at)
+             SELECT ?1, client_id, ?2 FROM time_entries
+             WHERE started_at <= ?2 AND (stopped_at IS NULL OR stopped_at >= ?2)
+             ORDER BY started_at DESC LIMIT 1",
+            (&client_id, taken_at),
+        );
+        if !matches!(added, Ok(1)) {
+            let _ = fs::remove_file(&file);
+        }
+        Ok(added? == 1)
+    }
+
+    /// The screenshots of the current account whose time entry the server has, oldest first (Q102).
+    pub fn unsynced_screenshots(&self) -> rusqlite::Result<Vec<Screenshot>> {
+        self.conn
+            .prepare(
+                "SELECT s.client_id, s.entry_client_id,
+                        strftime('%Y-%m-%dT%H:%M:%SZ', s.taken_at, 'unixepoch')
+                 FROM screenshots s JOIN time_entries e ON e.client_id = s.entry_client_id
+                 WHERE e.synced = 1 AND (e.account IS NULL OR e.account = ?1)
+                 ORDER BY s.taken_at",
+            )?
+            .query_map([&self.account], |row| {
+                let client_id: String = row.get(0)?;
+                Ok(Screenshot {
+                    path: self.shot_path(&client_id),
+                    client_id,
+                    entry_client_id: row.get(1)?,
+                    taken_at: row.get(2)?,
+                })
+            })?
+            .collect()
+    }
+
+    /// Deletes a screenshot and its file once the server has it or will never take it.
+    pub fn forget_screenshot(&self, client_id: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute("DELETE FROM screenshots WHERE client_id = ?1", [client_id])?;
+        let _ = fs::remove_file(self.shot_path(client_id));
         Ok(())
     }
 

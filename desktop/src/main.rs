@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use activity::{IDLE_LIMIT, IdleAnswer, IdleEvent, Meter};
-use api::{ApiError, Project, Task, TimeEntry, User};
+use api::{ApiError, Project, Screenshot, Task, TimeEntry, User};
 use config::Config;
 use eframe::egui;
 use store::{Running, Store};
@@ -31,6 +31,8 @@ enum Reply {
     Projects(Result<Vec<Project>, ApiError>),
     /// The client id of a time entry and whether the server took it.
     Uploaded(String, Result<bool, ApiError>),
+    /// The client id of a screenshot and whether the server took it.
+    ShotUploaded(String, Result<bool, ApiError>),
     /// The project id and the task the server created in it.
     TaskCreated(i64, Result<Task, ApiError>),
     /// The id of the task the server completed.
@@ -52,6 +54,12 @@ struct App {
     pending: Option<Receiver<Reply>>,
     /// The time entries this sync round still has to upload.
     uploads: std::vec::IntoIter<TimeEntry>,
+    /// The screenshots this sync round uploads after the entries.
+    shots: std::vec::IntoIter<Screenshot>,
+    /// The block the next screenshot is planned for and its moment (Q98).
+    next_shot: Option<(i64, i64)>,
+    /// A capture on its way from grim: when it was taken and the JPEG, None if it failed.
+    capture: Option<Receiver<(i64, Option<Vec<u8>>)>>,
     /// Unix second the next sync round is due at.
     sync_at: i64,
     /// Measures input while an idle source exists; None means no activity is claimed.
@@ -95,6 +103,9 @@ impl App {
             store,
             pending: None,
             uploads: Vec::new().into_iter(),
+            shots: Vec::new().into_iter(),
+            next_shot: None,
+            capture: None,
             sync_at: 0,
             meter: None,
             idle_events: None,
@@ -279,15 +290,75 @@ impl App {
         }
     }
 
-    /// Uploads the next time entry of this sync round, one call at a time.
+    /// Uploads the next time entry of this sync round, then the screenshots, one call at a time.
     fn upload_next(&mut self, ctx: &egui::Context) {
-        let Some(entry) = self.uploads.next() else {
-            return;
+        if let Some(entry) = self.uploads.next() {
+            self.request_as_user(ctx, move |url, token| {
+                let taken = api::upload_entry(url, token, &entry);
+                Reply::Uploaded(entry.client_id, taken)
+            });
+        } else if let Some(shot) = self.shots.next() {
+            self.request_as_user(ctx, move |url, token| {
+                let taken = api::upload_screenshot(url, token, &shot);
+                Reply::ShotUploaded(shot.client_id, taken)
+            });
+        }
+    }
+
+    /// Whether a screenshot is due: once per 10-minute block, at a random moment of its tracked part (Q98).
+    fn shot_due(&mut self, now: i64) -> bool {
+        let Some(running) = &self.running else {
+            return false;
         };
-        self.request_as_user(ctx, move |url, token| {
-            let taken = api::upload_entry(url, token, &entry);
-            Reply::Uploaded(entry.client_id, taken)
-        });
+        let block = now - now.rem_euclid(activity::BLOCK);
+        // shortcut: the plan lives in memory, so a restart mid-block may take a second screenshot in it; keep it in the store if that matters.
+        if self.next_shot.map(|(planned, _)| planned) != Some(block) {
+            let random = uuid::Uuid::new_v4().as_u128() as u64;
+            let at = screenshot::moment(block, running.started_at, random);
+            self.next_shot = Some((block, at));
+        }
+        let due = self.next_shot.is_some_and(|(_, at)| now >= at);
+        if due {
+            self.next_shot = Some((block, i64::MAX));
+        }
+        due
+    }
+
+    /// Queues a capture for upload; false when it failed or no entry ran at its moment, then nothing goes up (Q99).
+    fn save_screenshot(&mut self, taken_at: i64, jpeg: Option<Vec<u8>>) -> bool {
+        let Some(jpeg) = jpeg else {
+            return false;
+        };
+        self.store
+            .add_screenshot(taken_at, &jpeg)
+            .unwrap_or_else(|e| {
+                self.message = format!("Could not save the screenshot: {e}");
+                false
+            })
+    }
+
+    /// Takes a screenshot when one is due, and queues the one grim finished.
+    fn screenshots(&mut self, ctx: &egui::Context, now: i64) {
+        match self.capture.as_ref().map(Receiver::try_recv) {
+            Some(Ok((taken_at, jpeg))) => {
+                self.capture = None;
+                if self.save_screenshot(taken_at, jpeg) {
+                    screenshot::notify();
+                }
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.capture = None,
+            _ => {}
+        }
+        if self.capture.is_none() && self.shot_due(now) {
+            let (sender, receiver) = mpsc::channel();
+            let ctx = ctx.clone();
+            // grim and the JPEG encode take a moment; on a thread of their own the timer never waits (Q99).
+            thread::spawn(move || {
+                let _ = sender.send((now, screenshot::capture()));
+                ctx.request_repaint();
+            });
+            self.capture = Some(receiver);
+        }
     }
 
     fn log_in(&mut self, ctx: &egui::Context) {
@@ -375,6 +446,11 @@ impl App {
                     Ok(entries) => self.uploads = entries.into_iter(),
                     Err(e) => self.message = format!("Could not read the time entries: {e}"),
                 }
+                // Read before the entries go up, so a screenshot whose entry goes up now waits for the next round.
+                match self.store.unsynced_screenshots() {
+                    Ok(shots) => self.shots = shots.into_iter(),
+                    Err(e) => self.message = format!("Could not read the screenshots: {e}"),
+                }
                 self.upload_next(ctx);
             }
             Reply::Uploaded(client_id, Ok(true)) => {
@@ -386,6 +462,13 @@ impl App {
             Reply::Uploaded(_, Ok(false)) => {
                 // The entry is not lost: it is offered to the server again at every round.
                 self.message = "The server refused a time entry, it stays on this computer".into();
+                self.upload_next(ctx);
+            }
+            // A refused screenshot goes too: its entry was deleted or cut, so the server will never take it.
+            Reply::ShotUploaded(client_id, Ok(_)) => {
+                if let Err(e) = self.store.forget_screenshot(&client_id) {
+                    self.message = format!("Could not delete the screenshot: {e}");
+                }
                 self.upload_next(ctx);
             }
             Reply::TaskCreated(project_id, Ok(task)) => {
@@ -414,6 +497,7 @@ impl App {
             Reply::Me(Err(ApiError::Unauthorized))
             | Reply::Projects(Err(ApiError::Unauthorized))
             | Reply::Uploaded(_, Err(ApiError::Unauthorized))
+            | Reply::ShotUploaded(_, Err(ApiError::Unauthorized))
             | Reply::TaskCreated(_, Err(ApiError::Unauthorized))
             | Reply::TaskCompleted(_, Err(ApiError::Unauthorized)) => {
                 self.log_out();
@@ -424,6 +508,7 @@ impl App {
             | Reply::Me(Err(ApiError::Other(e)))
             | Reply::Projects(Err(ApiError::Other(e)))
             | Reply::Uploaded(_, Err(ApiError::Other(e)))
+            | Reply::ShotUploaded(_, Err(ApiError::Other(e)))
             | Reply::TaskCreated(_, Err(ApiError::Other(e)))
             | Reply::TaskCompleted(_, Err(ApiError::Other(e))) => self.message = e,
         }
@@ -1213,8 +1298,13 @@ impl eframe::App for App {
             _ => {}
         }
         self.sync_when_due(ctx, now());
+        self.screenshots(ctx, now());
         // shortcut: a round starts only when the window repaints, and a compositor may not repaint a hidden window; sync from a thread of its own if entries must go up while the app is out of sight.
-        ctx.request_repaint_after(Duration::from_secs(SYNC_EVERY as u64));
+        // The same goes for screenshots; a moment in the first minute of a block is taken at the first wake-up in it.
+        let wait = self
+            .next_shot
+            .map_or(SYNC_EVERY, |(_, at)| (at - now()).clamp(1, SYNC_EVERY));
+        ctx.request_repaint_after(Duration::from_secs(wait as u64));
         if self.config.token.is_some() {
             self.signed_in(ctx);
             return;

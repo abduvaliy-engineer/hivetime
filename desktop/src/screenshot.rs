@@ -1,5 +1,58 @@
 //! Screenshots: one per 10-minute block while the timer runs, all monitors in one JPEG (Q98, Q101).
 
+use std::process::Command;
+use std::thread;
+
+use image::codecs::jpeg::JpegEncoder;
+
+use crate::activity::BLOCK;
+
+/// Captures wider than this are scaled down to it, keeping their shape (Q101).
+pub const WIDTH: u32 = 1280;
+
+/// A moment in the tracked part of a block, from `random`: the block itself, or from the timer's start on.
+pub fn moment(block_start: i64, started_at: i64, random: u64) -> i64 {
+    let from = block_start.max(started_at);
+    // At least 1 so a start after the block (clock set back) cannot divide by zero; that moment is never reached.
+    let span = (block_start + BLOCK - from).max(1);
+    from + (random % span as u64) as i64
+}
+
+/// Scales a captured image to at most WIDTH pixels wide and encodes it as JPEG.
+pub fn shrink(captured: &[u8]) -> Option<Vec<u8>> {
+    let mut image = image::load_from_memory(captured).ok()?;
+    if image.width() > WIDTH {
+        image = image.thumbnail(WIDTH, u32::MAX);
+    }
+    let mut jpeg = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut jpeg, 70);
+    image.into_rgb8().write_with_encoder(encoder).ok()?;
+    Some(jpeg)
+}
+
+/// Captures every monitor as one image with grim and shrinks it; None when anything fails (Q99).
+pub fn capture() -> Option<Vec<u8>> {
+    // PPM is raw pixels, so nothing is compressed twice; grim stitches all outputs by default.
+    let output = Command::new("grim")
+        .args(["-t", "ppm", "-"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    shrink(&output.stdout)
+}
+
+/// Tells the user a screenshot was taken (Q99).
+pub fn notify() {
+    // Waited for on a thread of its own, so the UI never blocks and no zombie process is left.
+    thread::spawn(|| {
+        Command::new("notify-send")
+            .args(["hivetime", "Screenshot taken"])
+            .status()
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -75,6 +75,17 @@ pub struct TimeEntry {
     pub activity: Option<Vec<ActivityBlock>>,
 }
 
+/// A screenshot waiting for `POST /api/screenshots`, its JPEG on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Screenshot {
+    pub client_id: String,
+    /// Client id of the time entry it was taken in.
+    pub entry_client_id: String,
+    /// UTC, like `2026-12-08T11:04:10Z`.
+    pub taken_at: String,
+    pub path: std::path::PathBuf,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
     /// The server refused the password or the token.
@@ -121,6 +132,51 @@ pub fn upload_entry(server_url: &str, token: &str, entry: &TimeEntry) -> Result<
         .send_json(entry);
     if let Ok(response) = &sent
         && matches!(response.status().as_u16(), 404 | 422)
+    {
+        return Ok(false);
+    }
+    read::<serde::de::IgnoredAny>(server_url, sent).map(|_| true)
+}
+
+/// Uploads a screenshot as a multipart form, after its time entry. Sending it again is safe (one per `client_id`).
+///
+/// `false` means the server will never take it: its entry is gone or was cut, or the file is.
+pub fn upload_screenshot(
+    server_url: &str,
+    token: &str,
+    shot: &Screenshot,
+) -> Result<bool, ApiError> {
+    let Ok(jpeg) = std::fs::read(&shot.path) else {
+        return Ok(false);
+    };
+    const BOUNDARY: &str = "hivetime-screenshot-boundary";
+    let mut body = Vec::new();
+    let fields = [
+        ("client_id", &shot.client_id),
+        ("entry_client_id", &shot.entry_client_id),
+        ("taken_at", &shot.taken_at),
+    ];
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"shot.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes());
+    body.extend_from_slice(&jpeg);
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    let sent = agent()
+        .post(url(server_url, "/api/screenshots"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .send(&body[..]);
+    if let Ok(response) = &sent
+        && matches!(response.status().as_u16(), 404 | 413 | 415 | 422)
     {
         return Ok(false);
     }
