@@ -37,6 +37,12 @@ def test_openapi_spec_lists_the_time_entry_paths(client):
     assert {"/api/time-entries", "/api/time-entries/{entry_id}"} <= set(spec["paths"])
 
 
+def test_openapi_spec_lists_the_screenshot_paths(client):
+    spec = client.get("/openapi.json").json()
+
+    assert {"/api/screenshots", "/api/screenshots/{shot_id}", "/api/screenshots/{shot_id}/image"} <= set(spec["paths"])
+
+
 def test_openapi_spec_leaves_out_the_dashboard_pages(client):
     spec = client.get("/openapi.json").json()
 

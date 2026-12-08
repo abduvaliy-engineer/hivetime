@@ -3,6 +3,7 @@
 mod activity;
 mod api;
 mod config;
+mod screenshot;
 mod store;
 mod theme;
 
@@ -2325,5 +2326,92 @@ mod tests {
         let completed: Vec<_> = app.shown_tasks().iter().map(|task| task.id).collect();
         assert_eq!(open, [11]);
         assert_eq!(completed, [12]);
+    }
+
+    /// Seconds in `from..to` at which a screenshot came due.
+    fn due_seconds(app: &mut App, from: i64, to: i64) -> Vec<i64> {
+        (from..to).filter(|&second| app.shot_due(second)).collect()
+    }
+
+    #[test]
+    fn a_screenshot_is_due_once_per_block_inside_its_tracked_part() {
+        // Started at 1000, so only 1000..1200 of the 600 block is tracked.
+        let mut app = tracking("shot-due");
+        let first = due_seconds(&mut app, 1_000, 1_200);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(due_seconds(&mut app, 1_200, 1_800).len(), 1);
+    }
+
+    #[test]
+    fn no_screenshot_is_due_without_a_running_timer() {
+        let mut app = app("shot-idle", Some("tok-123"));
+        assert_eq!(due_seconds(&mut app, 1_000, 2_200), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn a_failed_capture_saves_nothing() {
+        let mut app = tracking("shot-failed");
+        assert!(!app.save_screenshot(1_100, None));
+        app.stop_timer(1_200);
+        let mut app = pulled(app);
+        let id = waiting(&app).remove(0);
+        app.handle(&egui::Context::default(), Reply::Uploaded(id, Ok(true)));
+        assert_eq!(stored(&app).unsynced_screenshots().unwrap(), vec![]);
+    }
+
+    /// An app with one screenshot taken at 1100 in an entry the server already has.
+    fn shot_taken(name: &str) -> App {
+        let mut app = tracking(name);
+        assert!(app.save_screenshot(1_100, Some(b"fake-jpeg".to_vec())));
+        app.stop_timer(1_200);
+        let mut app = pulled(app);
+        let id = waiting(&app).remove(0);
+        app.handle(&egui::Context::default(), Reply::Uploaded(id, Ok(true)));
+        app
+    }
+
+    #[test]
+    fn a_screenshot_is_not_uploaded_before_its_entry() {
+        let mut app = tracking("shot-before-entry");
+        app.save_screenshot(1_100, Some(b"fake-jpeg".to_vec()));
+        app.stop_timer(1_200);
+        let mut app = pulled(app);
+        // The round started with the entry not on the server, so only the entry goes up.
+        let id = waiting(&app).remove(0);
+        app.handle(&egui::Context::default(), Reply::Uploaded(id, Ok(true)));
+        assert!(app.pending.is_none());
+        assert_eq!(stored(&app).unsynced_screenshots().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_next_round_uploads_the_screenshot_after_its_entry() {
+        let mut app = shot_taken("shot-upload");
+        app.handle(&egui::Context::default(), Reply::Projects(Ok(projects())));
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
+    fn an_uploaded_screenshot_leaves_the_disk() {
+        let app = shot_taken("shot-uploaded");
+        let shot = stored(&app).unsynced_screenshots().unwrap().remove(0);
+        let mut app = pulled(app);
+        app.handle(
+            &egui::Context::default(),
+            Reply::ShotUploaded(shot.client_id.clone(), Ok(true)),
+        );
+        assert_eq!(stored(&app).unsynced_screenshots().unwrap(), vec![]);
+        assert!(!shot.path.exists());
+    }
+
+    #[test]
+    fn an_unreachable_server_keeps_the_screenshot() {
+        let app = shot_taken("shot-offline");
+        let shot = stored(&app).unsynced_screenshots().unwrap().remove(0);
+        let mut app = pulled(app);
+        app.handle(
+            &egui::Context::default(),
+            Reply::ShotUploaded(shot.client_id.clone(), Err(unreachable())),
+        );
+        assert_eq!(stored(&app).unsynced_screenshots().unwrap(), vec![shot]);
     }
 }

@@ -820,4 +820,62 @@ mod tests {
             Some(&900)
         );
     }
+
+    const JPEG: &[u8] = b"fake-jpeg";
+
+    #[test]
+    fn a_screenshot_is_saved_as_a_file_of_the_entry_it_was_taken_in() {
+        let store = Store::open(&db_path("shot")).unwrap();
+        store.start(11, 1_000).unwrap();
+        assert!(store.add_screenshot(1_100, JPEG).unwrap());
+        store.stop(1_200).unwrap();
+        let entry = store.unsynced().unwrap().remove(0).client_id;
+        store.mark_synced(&entry).unwrap();
+        let [shot] = &store.unsynced_screenshots().unwrap()[..] else {
+            panic!("expected one screenshot");
+        };
+        assert_eq!(shot.entry_client_id, entry);
+        assert_eq!(shot.taken_at, "1970-01-01T00:18:20Z");
+        assert_eq!(fs::read(&shot.path).unwrap(), JPEG);
+    }
+
+    #[test]
+    fn a_screenshot_with_no_entry_at_its_moment_is_dropped() {
+        let path = db_path("shot-no-entry");
+        let store = Store::open(&path).unwrap();
+        store.start(11, 1_000).unwrap();
+        store.stop(1_050).unwrap();
+        // The timer stopped while grim was still capturing.
+        assert!(!store.add_screenshot(1_100, JPEG).unwrap());
+        let files = fs::read_dir(path.parent().unwrap().join("screenshots"));
+        assert_eq!(files.map_or(0, Iterator::count), 0);
+    }
+
+    #[test]
+    fn a_screenshot_waits_for_upload_only_once_its_entry_is_on_the_server() {
+        let store = Store::open(&db_path("shot-waits")).unwrap();
+        store.start(11, 1_000).unwrap();
+        store.add_screenshot(1_100, JPEG).unwrap();
+        assert_eq!(store.unsynced_screenshots().unwrap(), vec![]);
+        store.stop(1_200).unwrap();
+        assert_eq!(store.unsynced_screenshots().unwrap(), vec![]);
+        let entry = store.unsynced().unwrap().remove(0).client_id;
+        store.mark_synced(&entry).unwrap();
+        assert_eq!(store.unsynced_screenshots().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_forgotten_screenshot_leaves_the_disk() {
+        let store = Store::open(&db_path("shot-forget")).unwrap();
+        store.start(11, 1_000).unwrap();
+        store.add_screenshot(1_100, JPEG).unwrap();
+        store.stop(1_200).unwrap();
+        store
+            .mark_synced(&store.unsynced().unwrap()[0].client_id)
+            .unwrap();
+        let shot = store.unsynced_screenshots().unwrap().remove(0);
+        store.forget_screenshot(&shot.client_id).unwrap();
+        assert_eq!(store.unsynced_screenshots().unwrap(), vec![]);
+        assert!(!shot.path.exists());
+    }
 }
