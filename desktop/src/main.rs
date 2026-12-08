@@ -1746,10 +1746,46 @@ mod tests {
     }
 
     #[test]
-    fn the_window_opens_at_960_by_640() {
-        assert_eq!(
-            native_options().viewport.inner_size,
-            Some(egui::vec2(960.0, 640.0))
-        );
+    fn the_window_opens_wide_enough_for_three_columns() {
+        assert_eq!(native_options().viewport.inner_size, Some(egui::vec2(1280.0, 800.0)));
+    }
+
+    #[test]
+    fn a_row_play_button_switches_the_running_task() {
+        let mut app = pulled(app("row-play", Some("tok-123")));
+        app.project = Some(1);
+        app.projects[0].tasks.push(task_named(12, "Build"));
+        app.start_task(11, 1_000);
+        app.start_task(12, 1_600);
+        assert_eq!(app.running.as_ref().map(|running| running.task_id), Some(12));
+        assert_eq!(app.task, Some(12));
+        // The first entry ended when the second began; only finished entries wait for upload.
+        let entries = stored(&app).unsynced().unwrap();
+        assert_eq!(entries.iter().map(|entry| entry.task_id).collect::<Vec<_>>(), [11]);
+    }
+
+    #[test]
+    fn a_task_can_be_picked_while_another_one_runs() {
+        let mut app = pulled(app("pick-while-running", Some("tok-123")));
+        app.project = Some(1);
+        app.projects[0].tasks.push(task_named(12, "Build"));
+        app.start_task(11, 1_000);
+        app.pick_task(12);
+        assert_eq!(app.task, Some(12));
+        assert_eq!(app.running.as_ref().map(|running| running.task_id), Some(11));
+    }
+
+    #[test]
+    fn the_completed_tab_lists_only_completed_tasks() {
+        let mut app = pulled(app("completed-tab", Some("tok-123")));
+        app.project = Some(1);
+        let mut done = task_named(12, "Shipped");
+        done.archived = true;
+        app.projects[0].tasks.push(done);
+        let open: Vec<_> = app.shown_tasks().iter().map(|task| task.id).collect();
+        app.show_completed = true;
+        let completed: Vec<_> = app.shown_tasks().iter().map(|task| task.id).collect();
+        assert_eq!(open, [11]);
+        assert_eq!(completed, [12]);
     }
 }

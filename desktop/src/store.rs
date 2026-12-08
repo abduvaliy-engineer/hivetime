@@ -791,6 +791,16 @@ mod tests {
     }
 
     #[test]
+    fn tracked_counts_every_day_on_this_computer() {
+        let store = Store::open(&db_path("tracked-all")).unwrap();
+        let now = store.local_midnight(1_796_740_000).unwrap() + 3_600;
+        store.start(11, now - 2 * 86_400).unwrap();
+        store.stop(now - 2 * 86_400 + 600).unwrap();
+        store.start(11, now - 300).unwrap();
+        assert_eq!(store.seconds_by_task(0, now).unwrap().get(&11), Some(&900));
+    }
+
+    #[test]
     fn an_entry_that_began_before_midnight_counts_from_midnight() {
         let store = Store::open(&db_path("today-midnight")).unwrap();
         let midnight = store.local_midnight(1_796_740_000).unwrap();
