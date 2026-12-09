@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 
-import { change, hms, level, taskName, taskRows, type Piece } from "./dashboard"
+import { change, hms, level, stamp, taskName, taskRows, type Piece } from "./dashboard"
 
 test("Linear task names show only the link text, even when cut", () => {
   expect(taskName("[BR-300: Attendance dashboard](https://linear.app/x")).toBe(
@@ -53,4 +53,8 @@ test("My tasks lists each task once, longest first, with the last day it was tra
       lastDay: 1,
     },
   ])
+})
+
+test("a screenshot's stamp names its day and time on the tracker's clock (Q119)", () => {
+  expect(stamp("2026-12-08", "14:44")).toBe("Tue, Dec 8, 2026 14:44")
 })
