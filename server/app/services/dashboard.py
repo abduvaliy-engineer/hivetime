@@ -1,5 +1,6 @@
 """Dashboard views of tracked time."""
 
+from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -26,6 +27,7 @@ def label(user: User) -> str:
 ENTRY_ZONE = ZoneInfo("Asia/Tashkent")
 ENTRY_CITY = "Tashkent"
 TIMESHEET_ROWS = 5
+RECENT_SHOTS = 6
 
 
 def _hour_pieces(entry: TimeEntry, start: datetime, stop: datetime) -> list[tuple[datetime, float, float | None]]:
@@ -60,7 +62,8 @@ def overview(session: Session, user: User, today: date) -> dict[str, Any]:
         today: The viewer's today; its Monday starts the week.
 
     Returns:
-        The viewer, the week's Monday, the hour pieces of both weeks and today's timesheet rows.
+        The viewer, the week's Monday, the hour pieces of both weeks, today's timesheet rows and the latest
+        screenshots in scope and of the viewer.
     """
     monday = today - timedelta(days=today.weekday())
     week_start = datetime.combine(monday, time(), ENTRY_ZONE)
@@ -82,6 +85,7 @@ def overview(session: Session, user: User, today: date) -> dict[str, Any]:
                 "start": begin.strftime("%H:%M"), "stop": end.strftime("%H:%M"),
                 "seconds": round((entry.stopped_at - entry.started_at).total_seconds()),
             })
+    shots = screenshots.list_screenshots(session, user, start, stop)
     return {
         "me": {"id": user.id, "email": user.email, "role": user.role.value, "organization": user.organization.name},
         "week": monday.isoformat(),
@@ -93,7 +97,29 @@ def overview(session: Session, user: User, today: date) -> dict[str, Any]:
             for k, v in sorted(pieces.items(), key=lambda kv: (kv[0][4], kv[0][5], kv[0][6], kv[0][1]))
         ],
         "timesheet": timesheet[-TIMESHEET_ROWS:],
+        "shots": _recent(shots),
+        "my_shots": _recent([shot for shot in shots if shot.user_id == user.id]),
     }
+
+
+def _recent(shots: Sequence[Screenshot]) -> list[dict[str, Any]]:
+    """Describe the latest screenshots for the Recent activity card (Q119).
+
+    Args:
+        shots: Screenshots, oldest first, with their entry, user, task and activity loaded.
+
+    Returns:
+        The latest six, newest first, each with its person, task, local date and time and block activity %.
+    """
+    recent = []
+    for shot in list(shots)[::-1][:RECENT_SHOTS]:
+        taken = shot.taken_at.astimezone(ENTRY_ZONE)
+        recent.append({
+            "id": shot.id, "user_id": shot.user_id, "person": label(shot.entry.user),
+            "project": shot.entry.task.project.name, "task": shot.entry.task.name,
+            "date": taken.date().isoformat(), "time": taken.strftime("%H:%M"), "percent": block_percent(shot),
+        })
+    return recent
 
 
 def local_today() -> date:
