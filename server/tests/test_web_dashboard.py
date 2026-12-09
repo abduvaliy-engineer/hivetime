@@ -6,7 +6,7 @@ from test_dashboard import signed_in
 
 # The fixtures are imported so pytest finds them in this module too.
 from test_projects import member, owner  # noqa: F401
-from test_screenshots import entry_with_activity, screenshot_dir, uploaded_shot  # noqa: F401
+from test_screenshots import JPEG, entry_with_activity, screenshot_dir, uploaded_shot  # noqa: F401
 from test_time_entries import OTHER_CLIENT_ID, task, uploaded  # noqa: F401
 
 TODAY = "2026-12-08"
@@ -128,3 +128,22 @@ def test_my_shots_hold_only_the_viewers_own_screenshots(client, owner, member, t
 
     assert len(body["shots"]) == 1
     assert body["my_shots"] == []
+
+
+def test_the_dashboard_serves_a_screenshot_image_from_the_login_cookie(client, owner, member, task):  # noqa: F811
+    entry_with_activity(client, member, task)
+    shot = uploaded_shot(client, member)
+    signed_in(client)
+
+    image = client.get(f"/dashboard/screenshots/{shot['id']}/image")
+
+    assert image.status_code == 200
+    assert image.content == JPEG
+
+
+def test_a_member_gets_no_image_of_someone_elses_screenshot(client, owner, member, task):  # noqa: F811
+    entry_with_activity(client, owner, task)
+    shot = uploaded_shot(client, owner)
+    signed_in(client, MEMBER["email"], MEMBER["password"])
+
+    assert client.get(f"/dashboard/screenshots/{shot['id']}/image").status_code == 404
