@@ -60,6 +60,11 @@
   .week { display: flex; gap: 1rem; align-items: center; color: var(--muted); }
   [role=alert] { background: #ff8a801a; border: 1px solid #ff8a8066; color: var(--fg); border-radius: var(--radius-lg); padding: .6rem 1rem; }
   .login { max-width: 22rem; margin: 10vh auto; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: 1rem; }
+  .shots figure { margin: 0; }
+  .shots img { display: block; width: 100%; border-radius: var(--radius-md); border: 1px solid var(--border); }
+  .shots figcaption { margin: .5rem 0; }
+  .shots input { flex: 1; min-width: 0; }
 </style>
 </head>
 <body>

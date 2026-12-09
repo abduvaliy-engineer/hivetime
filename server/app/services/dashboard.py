@@ -6,8 +6,8 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from app.models import TimeEntry, User, active_seconds
-from app.services import time_entries
+from app.models import BLOCK, Screenshot, TimeEntry, User, active_seconds
+from app.services import screenshots, time_entries
 
 
 def label(user: User) -> str:
@@ -103,3 +103,21 @@ def local_today() -> date:
         The date in Tashkent right now.
     """
     return datetime.now(ENTRY_ZONE).date()
+
+
+def block_percent(shot: Screenshot) -> int | None:
+    """Activity % of the 10-minute block a screenshot was taken in.
+
+    Args:
+        shot: The screenshot, with its entry and the entry's activity loaded.
+
+    Returns:
+        0 to 100 of the seconds the entry tracked in that block, or None when the app could not measure input.
+    """
+    entry = shot.entry
+    start = screenshots.block_start(shot.taken_at)
+    tracked = (min(start + BLOCK, entry.stopped_at) - max(start, entry.started_at)).total_seconds()
+    # A screenshot taken in the very second its entry stops on a block edge has no tracked time in its block.
+    if not entry.activity_known or tracked <= 0:
+        return None
+    return round(100 * active_seconds(entry, start, start + BLOCK) / tracked)
