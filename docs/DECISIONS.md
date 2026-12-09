@@ -83,26 +83,66 @@
 - Q86: Claude plans and designs (artifact demos) but writes no product code; each piece ends with a handoff in `docs/handoffs/` for the builder agent.
 - Q87: Q82 stays: times are stored as UTC; the fix for people in other countries is in what is saved beside them and how they are shown.
 - Q88: Each time entry saves the IANA timezone of the laptop that tracked it (`time_entries.timezone`); the person keeps their latest one.
-- Q89: The dashboard shows each person's times in their own timezone ("09:00 to 18:00 (Seoul)") with a "My time" switch to the viewer's zone; the page always names the zone it shows.
-- Q90: Totals split each entry at midnight in the entry's own timezone by default; `tz` forces one zone for everyone.
+- Q89: Switch overturned by Q101. The dashboard shows each person's times in their own timezone ("09:00 to 18:00 (Seoul)") with a "My time" switch to the viewer's zone; the page always names the zone it shows.
+- Q90: Totals split each entry at midnight in the entry's own timezone (`tz` dropped by Q103).
 - Q91: Entries that exist before this change get `Asia/Tashkent`.
 - Q92: Dashboard scope: the Owner sees the organization; a Project manager sees their own time plus the projects they manage; a Member sees only their own (no Team now card, This week rows are projects).
-- Q93: Dashboard layout: sidebar (Dashboard, Time, Projects, Members), top bar with the Their time / My time switch and user menu, three cards (Last 7 days, Team now, Recently tracked), then This week, then Changes; one column below 768 px.
-- Q94: Last 7 days card: total hours and average activity % for the 7 days ending today, one honey bar per day, hover shows the day's hours and activity %.
+- Q93: Layout reshaped by Q104 to Q108. Dashboard layout: sidebar (Dashboard, Time, Projects, Members), top bar with the Their time / My time switch and user menu, three cards (Last 7 days, Team now, Recently tracked), then This week, then Changes; one column below 768 px.
+- Q94: Overturned by Q106, then Q113. Last 7 days card: total hours and average activity % for the 7 days ending today, one honey bar per day, hover shows the day's hours and activity %.
 - Q95: Team now card: running entries of people seen in the last 5 minutes (name, zone, task, time since Start), "3 of 12 tracking", refreshes every 30 s.
-- Q96: This week table: Monday start; rows are people (Owner, Project manager) in their own zone or projects (Member); Mon to Sun, Total, activity %; a cell opens the Time page for that person and day.
-- Q97: Recently tracked card: the 5 most recently tracked tasks in the viewer's scope with project and this week's hours; a click opens the Time page filtered to that task.
-- Q98: Changes card: the last 5 changes in scope (who, when, before and after, reason); "See all" opens the full list on the Time page.
+- Q96: Overturned by Q108. This week table: Monday start; rows are people (Owner, Project manager) in their own zone or projects (Member); Mon to Sun, Total, activity %; a cell opens the Time page for that person and day.
+- Q97: Overturned by Q121. Recently tracked card: the 5 most recently tracked tasks in the viewer's scope with project and this week's hours; a click opens the Time page filtered to that task.
+- Q98: Overturned by Q112. Changes card: the last 5 changes in scope (who, when, before and after, reason); "See all" opens the full list on the Time page.
 - Q99: Empty cards show one line, such as "No time tracked yet. People track with the hivetime desktop app."; no sample data.
 - Q100: Totals endpoint (PR 4) gets `sub_group`, so This week comes from one request.
+- Q101: No time switch or timezone picker on the dashboard. (Hubstaff's picker defaults to the viewer's zone, which showed a Seoul 08:00 start as 04:00 in Tashkent.)
+- Q102: Everyone is shown on their own clock with their city: "Minjun · Seoul, 08:00 to 17:00"; days split at their own midnight.
+- Q103: The totals API has no `tz` option; days always split in each entry's own timezone.
+- Q104: Sidebar in solidtime's shape, our pages only: organization name on top; Dashboard, Time; a "Manage" heading over Projects, Members; the person and a settings icon at the bottom. No timer, no search.
+- Q105: Overturned by Q122. Card titles sit above the cards, each with a small icon.
+- Q106: Overturned by Q113. Last 7 days is rows (Today, Yesterday, 2 days ago to 6 days ago), each with a small honey bar, hours and activity %.
+- Q107: The card row is Recently tracked and Team now (no heatmap, Q51; Changes removed by Q112, Last 7 days by Q113); a Member sees only Recently tracked.
+- Q108: Tiles part overturned by Q118, bar chart by Q129. This week: a honey bar chart of hours Mon to Sun (a bar opens the Time page for that day); tiles Tracked, Activity %, People tracked (Member: own Tracked and Activity %); a "Group by [People] and [Projects]" table with Name, Duration, Activity and rows that open to the second level, choices People, Projects, Tasks; Owner and Project manager start on People, Member on Projects. No billable time or amount.
+- Q109: No donut chart; projects have no colors.
+- Q110: The group-by table ends with a Total row (summed Duration, average Activity %).
+- Q111: Overturned by Q121. Recently tracked comes from the existing entry list (`limit=50`, newest first, first 5 distinct tasks) plus totals grouped by task; no recent-tasks endpoint.
+- Q112: No Changes card on the Dashboard; changes with reasons live on the Time page only.
+- Q113: No Last 7 days card; the This week chart carries hours per day.
+- Q114: The Dashboard design starts clean on the same board: the sidebar (Q104) stays, the old content is cleared, and Hubstaff's header goes in its place. The other pieces (Q107 to Q113) come back one at a time as the two designs are combined.
+- Q115: Header: title "Dashboard", the Monday week under it ("Mon, Dec 7 – Sun, Dec 13, 2026"), then three tiles: Weekly activity, Worked this week (h:mm:ss), Projects worked. Each shows the change from last week (honey ▲ when up, muted ▼ when down, "– no time last week" when last week is empty) and a honey line of the week's days up to today. Data: totals `group=day&sub_group=project` for this week and for last week.
+- Q116: ME / ALL tabs for an Owner or Project manager (ALL by default): ME is their own time, ALL everyone they can see. A Member gets no tabs. Totals get a `member_id` filter.
+- Q117: No "Manage widgets" and no ⋮ menus on the tiles.
+- Q118: These three tiles replace the This week tiles (Tracked, Activity, People tracked); People tracked is gone.
+- Q119: Recent activity card (from Hubstaff): the latest 6 screenshots in scope, newest first, one per 10-minute block, each showing only the screenshot and its block's activity % badge; a click opens the screenshot. ME / ALL applies. Screenshots come from the desktop app (phase 4, Q16, Q21); until then the card shows the empty line.
+- Q120: Timesheet card (from Hubstaff): today's entries in scope, the latest 5, oldest first; columns Project (task under it), Date, Start time, Stop time, Duration, plus Person under ALL when more than one person tracked. No amount. Times on the tracker's clock, 24-hour. A running entry shows "Running" in honey.
+- Q121: The Timesheet replaces Recently tracked (Q97, Q111). Team now (Q95) comes back later in the combine.
+- Q122: Card titles sit inside the card in small bold caps, as in Hubstaff and the header tiles. Overturns Q105.
+- Q123: A task name written as a Markdown link (`[BR-300: ...](https://linear...)`) shows only its link text; long names end with "…" and show in full on hover.
+- Q124: Activity % badges are honey only, no red, orange or green; the number carries the level.
+- Q125: Hovering or focusing a screenshot dims it and shows a "View screen" pill in the middle and the screenshot's date and time at the bottom ("Tue, Dec 8, 2026 23:10", the tracker's clock); the % badge stays.
+- Q126: Team now is a narrow card to the right of This week.
+- Q127: Team now shows on ALL only; ME hides it.
+- Q128: No year honeycomb on the Dashboard (Q51 stands); a per-person year honeycomb may go on the person's page, settled when Members is grilled.
+- Q129: This week is a 7 x 24 hour honeycomb (rows Mon to Sun, columns 00 to 23 on the tracker's clock, rows nested like a honeycomb), each row ending with the day's total; a row opens the Time page for that day. It replaces the bar chart; the Group by table stays under it.
+- Q130: A cell's shade means minutes tracked in that hour, five steps (none, 1 to 15, 16 to 30, 31 to 45, 46 to 60), with a Less / More legend; on ALL it is people tracking in that hour. Activity % stays in the table.
+- Q131: No streak and no consistency numbers.
+- Q132: Cells are hover-only (tooltip "Tue 17:00 to 18:00 · 23 min · task"); each row is one link whose label gives the day's hours and tracked spans in words.
+- Q133: Built on the demo board with real hours.
+- Q135: This week's honeycomb rows show only the day name (Mon to Sun), no dates. The honeycomb and Timesheet fit their cards without scrolling at desktop widths; where a narrow screen still scrolls, the scrollbar is thin and dark.
+- Q136: `web/` starts from the shadcn preset `b6XtzPPlzN` (https://ui.shadcn.com/create?preset=b6XtzPPlzN, Get Code, Vite): Mira style, Base UI, Phosphor icons, default radius, Inverted / Solid menus with a Subtle accent. Its colors and fonts are replaced by `docs/DESIGN.md` (neutrals `#111111` / `#171717`, honey `#ffb902`, Manrope, IBM Plex Mono for numbers), so web and desktop still match.
+- Q137: The Dashboard design is final; the builder builds it from `docs/handoffs/web-dashboard-page.md`, with the demo board as the picture.
+- Q138: One release per page, in order Dashboard, Time, Projects, Members; each page is grilled, designed and handed off before it is built. The Dashboard ships as a 0.x minor release; 1.0.0 comes when all four pages have replaced the Jinja2 pages (Q54).
+- Q139: The first release keeps the Jinja2 `/login` page, which sets the cookie the API accepts (Q53); a React login comes later with Settings.
+- Q140: Build order: backend PR 4 (totals with `member_id`, `hour`, `sub_group`), then `web/`. Parts that need PR 6 (Running in the Timesheet, Team now) or screenshots (Recent activity) ship showing their empty line until those land.
+- Q141: Decisions that clashed on `dev` are renumbered: the installer's Q92 to Q94 become Q142 to Q144, the workers' Q95 and Q96 become Q145 and Q146.
 - Backend PR order: 1 Postgres + test switch + 4 workers; 2 copy command; 3 list limits + indexes; 3b entry timezone; 4 totals; 5 load test; 6 running entries + last seen; 7a project members + Everyone; 7b Project manager rights; 8 desktop sends at Start.
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
-- Q95: Fable workers on the `hivetime` kanban board write the backend PRs; Claude reviews them and merges each into `dev` once its tests pass. Overrides "Abduvaliy merges" in the handoff.
-- Q96: The open details of PR 4 and PR 6 are asked of Abduvaliy when each PR comes up.
+- Q145: Fable workers on the `hivetime` kanban board write the backend PRs; Claude reviews them and merges each into `dev` once its tests pass. Overrides "Abduvaliy merges" in the handoff.
+- Q146: The open details of PR 4 and PR 6 are asked of Abduvaliy when each PR comes up.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
-- Q92: `hivetime.sh` at the repo root installs the desktop app per user by building it from source with cargo (`~/.local/bin`, a desktop entry and icon). No sudo, no prebuilt binaries.
-- Q93: Releases follow SemVer as git tags `vX.Y.Z` matching `desktop/Cargo.toml`. 0.x releases until the web dashboard ships, then 1.0.0. Steps in `docs/RELEASING.md`.
-- Q94: `hivetime.sh` commands: install [version], uninstall [--purge], update, status, version. Uninstall keeps the config and the local time entries unless `--purge`.
+- Q142: `hivetime.sh` at the repo root installs the desktop app per user by building it from source with cargo (`~/.local/bin`, a desktop entry and icon). No sudo, no prebuilt binaries.
+- Q143: Releases follow SemVer as git tags `vX.Y.Z` matching `desktop/Cargo.toml`. 0.x releases until the web dashboard ships, then 1.0.0 (Q138: when all four pages have replaced the Jinja2 pages). Steps in `docs/RELEASING.md`.
+- Q144: `hivetime.sh` commands: install [version], uninstall [--purge], update, status, version. Uninstall keeps the config and the local time entries unless `--purge`.
 - Design: HumbleBee AI website colors and fonts, see docs/DESIGN.md.
 - Q101: Kanban/agent workers run Opus (`claude-opus-5-5`), not Fable 5.2, until Abduvaliy says otherwise.
 - Q102: Screenshots now (overrides Q3's "later"): while the timer runs the desktop app takes 1 screenshot per 10-minute clock block at a random moment inside the block (only the tracked part of the block).

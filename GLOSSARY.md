@@ -17,5 +17,5 @@
 - **Everyone**: a project switch; when on, every Member of the organization is a Project user of it.
 - **Running entry**: a time entry that has started and not stopped yet. It cannot be edited until it stops.
 - **Last seen**: when a person's app last checked in with the server.
-- **Entry timezone**: the timezone of the laptop that tracked a time entry, such as Asia/Seoul. The entry's times are shown and its days are counted in it unless the viewer picks "My time".
+- **Entry timezone**: the timezone of the laptop that tracked a time entry, such as Asia/Seoul. The entry's times are shown and its days are counted in it, for every viewer.
 - **Sync**: upload of entries recorded offline in the desktop app to the server.

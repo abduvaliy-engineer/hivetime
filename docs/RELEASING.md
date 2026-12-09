@@ -4,7 +4,7 @@ Versions follow [SemVer](https://semver.org): `MAJOR.MINOR.PATCH`.
 
 - PATCH: bug fixes only (0.1.0 to 0.1.1).
 - MINOR: new features that keep working with the same server (0.1.1 to 0.2.0).
-- MAJOR: changes that break old desktop apps or old data. Until the web dashboard ships we stay on 0.x (Q93); the dashboard release is 1.0.0.
+- MAJOR: changes that break old desktop apps or old data. Until the web dashboard ships we stay on 0.x (Q143); 1.0.0 comes when the Dashboard, Time, Projects and Members pages have all replaced the Jinja2 pages (Q138). Each page before that is a 0.x minor release.
 
 One version covers the whole repo: `desktop/Cargo.toml` and `server/pyproject.toml` carry the same number, and the git tag is that number with a `v` in front.
 

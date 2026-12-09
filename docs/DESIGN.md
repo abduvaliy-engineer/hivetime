@@ -19,4 +19,5 @@ Colors and fonts follow the HumbleBee AI website (humblebee.ai CSS, read Dec 202
 
 - Fonts: Manrope for text, IBM Plex Mono for numbers and the timer (both OFL, bundle them; no CDN on the tailnet).
 - Radius: 4px small, 6px inputs, 8px buttons, 12px cards.
+- Web components: shadcn preset `b6XtzPPlzN` (Mira, Base UI, Phosphor icons) with its colors and fonts replaced by the tokens above (Q136).
 - Dashboard: CSS variables with these names in one stylesheet. Desktop (egui): one `theme.rs` that sets `egui::Visuals` from the same values.
