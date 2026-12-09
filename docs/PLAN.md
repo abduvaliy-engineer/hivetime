@@ -1,7 +1,7 @@
 # hivetime: Plan
 
 ## Context
-Personal, public project by Abduvaliy: a Hubstaff-like time tracker. A Rust (egui) desktop app tracks time on project tasks, works offline, and syncs to a FastAPI server that also serves the dashboard (Jinja2 + htmx). The server runs in Docker on `dev-acad-kr-s1` as user `academy`, reachable only over the humblebee tailnet. Opus plans and reviews; Fable (`claude-fable-5-2`, provider `claude-personal`) codes each task from the Hermes kanban board `hivetime`.
+Personal, public project by Abduvaliy: a Hubstaff-like time tracker. A Rust (egui) desktop app tracks time on project tasks, works offline, and syncs to a FastAPI server that also serves the web dashboard (React in `web/`, at `/dashboard`). The server runs in Docker on `dev-acad-kr-s1` as user `academy`, reachable only over the humblebee tailnet. Opus plans and reviews; Fable (`claude-fable-5-2`, provider `claude-personal`) codes each task from the Hermes kanban board `hivetime`.
 
 ## Phases
 1. Accounts, organization, projects and tasks, timer, offline sync, dashboard with hours.

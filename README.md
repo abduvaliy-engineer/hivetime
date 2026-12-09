@@ -3,7 +3,8 @@
 Self-hosted time tracker in the spirit of Hubstaff: a Rust desktop app that tracks time on project tasks, and a Python server with a web dashboard.
 
 - `desktop/`: Rust + egui tracker app
-- `server/`: FastAPI API + Jinja2/htmx dashboard
+- `server/`: FastAPI API, serves the web dashboard at `/dashboard`
+- `web/`: React + Vite + shadcn/ui dashboard, built into the server image
 
 See `docs/PLAN.md`.
 
