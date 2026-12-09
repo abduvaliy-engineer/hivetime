@@ -6,6 +6,7 @@ from test_dashboard import signed_in
 
 # The fixtures are imported so pytest finds them in this module too.
 from test_projects import member, owner  # noqa: F401
+from test_screenshots import entry_with_activity, screenshot_dir, uploaded_shot  # noqa: F401
 from test_time_entries import OTHER_CLIENT_ID, task, uploaded  # noqa: F401
 
 TODAY = "2026-12-08"
@@ -84,3 +85,46 @@ def test_timesheet_lists_todays_entries_oldest_first(client, owner, member, task
     rows = data(client)["timesheet"]
 
     assert [(r["start"], r["stop"], r["seconds"]) for r in rows] == [("17:37", "18:13", 2140), ("22:39", "23:08", 1703)]
+
+
+# Recent activity (Q119, Q164)
+
+
+def shot_at(minute):
+    return f"2026-12-08T{9 + minute // 60:02d}:{minute % 60:02d}:10Z"
+
+
+def test_recent_activity_shows_a_screenshot_with_its_person_task_time_and_activity(client, owner, member, task):  # noqa: F811
+    entry_with_activity(client, member, task)
+    shot = uploaded_shot(client, member)
+    signed_in(client)
+
+    shots = data(client)["shots"]
+
+    # 09:44 UTC is 14:44 in Tashkent; 200 active of the 600 tracked seconds in the 09:40 block.
+    assert shots == [
+        {"id": shot["id"], "user_id": shot["user_id"], "person": MEMBER["email"], "project": "Website",
+         "task": "Design", "date": "2026-12-08", "time": "14:44", "percent": 33}
+    ]
+
+
+def test_recent_activity_keeps_the_latest_six_newest_first(client, owner, member, task):  # noqa: F811
+    entry_with_activity(client, member, task)
+    for n in range(7):
+        uploaded_shot(client, member, client_id=f"7c2d1e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5{n}", taken_at=shot_at(n * 10 + 1))
+    signed_in(client)
+
+    times = [s["time"] for s in data(client)["shots"]]
+
+    assert times == ["15:01", "14:51", "14:41", "14:31", "14:21", "14:11"]
+
+
+def test_my_shots_hold_only_the_viewers_own_screenshots(client, owner, member, task):  # noqa: F811
+    entry_with_activity(client, member, task)
+    uploaded_shot(client, member)
+    signed_in(client)
+
+    body = data(client)
+
+    assert len(body["shots"]) == 1
+    assert body["my_shots"] == []

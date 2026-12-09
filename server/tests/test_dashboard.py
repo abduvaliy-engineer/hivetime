@@ -105,6 +105,8 @@ def test_the_root_opens_the_dashboard(client):
         ("POST", "/tasks/1"),
         ("POST", "/entries/1"),
         ("POST", "/entries/1/delete"),
+        ("GET", "/screenshots"),
+        ("POST", "/screenshots/1/delete"),
     ],
 )
 def test_the_old_hours_and_projects_pages_are_gone(client, owner, method, path):  # noqa: F811
