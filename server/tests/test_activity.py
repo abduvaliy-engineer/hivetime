@@ -1,8 +1,6 @@
 """Tests for activity % per 10-minute block, uploaded with each time entry (Q39 to Q45)."""
 
 import pytest
-from test_auth import MEMBER
-from test_dashboard import WEEK, signed_in, words
 
 # The fixtures are imported so pytest finds them in this module too.
 from test_projects import member, other_owner, owner  # noqa: F401
@@ -98,30 +96,3 @@ def test_the_same_block_twice_is_refused(client, member, task):  # noqa: F811
 
     assert response.status_code == 422
 
-
-def test_hours_page_shows_activity_per_day_and_per_entry(client, owner, member, task):  # noqa: F811
-    upload_with(client, member, task, BLOCKS)
-    upload_with(
-        client,
-        member,
-        task,
-        [{"block_start": "2026-12-09T09:00:00Z", "active_seconds": 300}],
-        client_id=OTHER_CLIENT_ID,
-        started_at="2026-12-09T09:00:00Z",
-        stopped_at="2026-12-09T09:10:00Z",
-    )
-    signed_in(client)
-
-    page = words(client.get(f"/?start={WEEK}"))
-
-    assert f"{MEMBER['email']} 0:00 1:30 70% 0:10 50% 0:00 0:00 0:00 0:00 1:40 68%" in page
-    assert "1:30 70%" in page
-
-
-def test_hours_page_shows_no_percent_when_there_is_no_activity_data(client, owner, member, task):  # noqa: F811
-    upload(client, member, task)
-    signed_in(client)
-
-    page = words(client.get(f"/?start={WEEK}"))
-
-    assert f"{MEMBER['email']} 0:00 1:30 0:00 0:00 0:00 0:00 0:00 1:30" in page

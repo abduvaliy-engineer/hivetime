@@ -139,6 +139,23 @@
 - Q70: One person belongs to one organization; URLs stay `/api/...`.
 - Q145: Fable workers on the `hivetime` kanban board write the backend PRs; Claude reviews them and merges each into `dev` once its tests pass. Overrides "Abduvaliy merges" in the handoff.
 - Q146: The open details of PR 4 and PR 6 are asked of Abduvaliy when each PR comes up.
+- Q147: The Dashboard page reads one dashboard-only route, `GET /dashboard/data` (login cookie, out of the OpenAPI spec): this week's and last week's tracked and active seconds per person, task, day and clock hour, plus today's last five entries. The page adds them up itself (tiles, honeycomb, Group by, ME). Replaces backend PR 4's totals for this page; the public totals API waits for a client that needs it.
+- Q148: The web sidebar stays in place while the page scrolls and scrolls on its own only when its links do not fit. It links Dashboard, Time (the Jinja2 hours page) and, for the Owner, Projects; Members is left out until that page exists.
+- Q150: The Jinja2 Hours and Projects pages are removed; `/` opens the React Dashboard, and its sidebar lists only Dashboard until Time, Projects and Members ship. Overrides Q54's "Jinja2 pages stay until replaced" and Q148's Time and Projects links. Until the Projects page ships, projects and tasks are made through the API (`/docs`), and entries are edited only in the desktop app. Login stays Jinja2 (Q139), without htmx.
+- Q151: The Dashboard is built from the preset's own components (Sidebar, Card, Badge, Table, Select, Tabs), so the page looks like the preset: sentence-case card titles with a one-line description replace the small-caps titles, the change from last week is a Badge in the tile's corner, and the shadcn Sidebar (fixed, collapsible, a sheet on phones) replaces the hand-built one. The wordmark's "time" is honey yellow.
+- Q152: Collapsed, the sidebar strip shows the logo at the top; on hover or keyboard focus it turns into the toggle that opens the sidebar again.
+- Q153: Open, the sidebar toggle sits right of the wordmark.
+- Q154: Tile sparklines draw a dot on every day with a value, so a single day still shows.
+- Q155: When last week is empty the tile shows no change badge. Overturns Q115's "– no time last week" text.
+- Q156: Focus rings show only for keyboard use, never after a mouse click: the extra global outline is gone and the preset's own rings remain.
+- Q157: The page header goes back to the demo: a large "Dashboard" title, the date range under it, ME / ALL as underlined tabs under that. No top bar on desktop; phones keep a slim bar with the drawer toggle.
+- Q158: The sidebar shows the logo, the wordmark and the organization name under it, and Dashboard uses the four-squares icon in honey.
+- Q159: Tabs read ME / ALL in capitals.
+- Q160: Time, Projects, Members and the Manage heading stay out of the sidebar until each page ships.
+- Q161: On ME (and for a Member) a My tasks card sits where Team now sits on ALL: each task tracked this week once, longest first, with its project, the last day tracked and its time.
+- Q162: Task status (to do, in progress, waiting) is phased: none now; reading it from Linear is a later release, grilled with the Projects page. A hivetime-only status field is not planned, so status is not kept in two places.
+- Q163: Honeycomb hexagons stop growing at about 28px wide, so This week stays compact on wide screens.
+- Q149: The server image builds `web/` in a node stage and serves it from `/web/dist` (`WEB_DIST`). The Jinja2 login form and its Dashboard link skip htmx boost so the React page always loads in full.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
 - Q142: `hivetime.sh` at the repo root installs the desktop app per user by building it from source with cargo (`~/.local/bin`, a desktop entry and icon). No sudo, no prebuilt binaries.
 - Q143: Releases follow SemVer as git tags `vX.Y.Z` matching `desktop/Cargo.toml`. 0.x releases until the web dashboard ships, then 1.0.0 (Q138: when all four pages have replaced the Jinja2 pages). Steps in `docs/RELEASING.md`.

@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import text
 from test_auth import bearer, token_for
-from test_dashboard import post, signed_in, words
 
 # The fixtures are imported so pytest finds them in this module too.
 from test_projects import member, other_owner, owner  # noqa: F401
@@ -285,46 +284,3 @@ def test_screenshots_older_than_90_days_are_pruned_on_upload_at_most_hourly(clie
     left = list_shots(client, member, (old - timedelta(days=1)).isoformat(), (old + timedelta(days=30)).isoformat())
     assert left == []
     assert len(list(screenshot_dir.rglob("*.jpg"))) == 1
-
-
-# Dashboard page
-
-
-def test_the_dashboard_shows_a_days_screenshots_with_person_task_and_activity(client, owner, member, task):  # noqa: F811
-    entry_with_activity(client, member, task)
-    shot = uploaded_shot(client, member)
-    signed_in(client)
-
-    page = client.get("/screenshots", params={"day": "2026-12-08"})
-
-    text_ = words(page)
-    assert "bob@example.com" in text_
-    assert "Website / Design" in text_
-    assert "09:44" in text_
-    # 200 active of the 600 tracked seconds in the 09:40 block.
-    assert "33%" in text_
-    assert f'src="/screenshots/{shot["id"]}/image"' in page.text
-    image = client.get(f"/screenshots/{shot['id']}/image")
-    assert image.status_code == 200 and image.content == JPEG
-
-
-def test_a_member_on_the_dashboard_sees_only_their_own_screenshots(client, owner, member, task):  # noqa: F811
-    uploaded(client, owner, task)
-    shot = uploaded_shot(client, owner)
-    signed_in(client, "bob@example.com", "battery staple")
-
-    assert "ada@example.com" not in words(client.get("/screenshots", params={"day": "2026-12-08"}))
-    assert client.get(f"/screenshots/{shot['id']}/image").status_code == 404
-
-
-def test_the_dashboard_deletes_a_screenshot_with_a_reason(client, owner, member, task):  # noqa: F811
-    uploaded(client, member, task)
-    shot = uploaded_shot(client, member)
-    signed_in(client)
-
-    response = post(client, f"/screenshots/{shot['id']}/delete?day=2026-12-08", reason="Private chat on screen")
-
-    assert response.status_code == 303
-    assert response.headers["location"] == "/screenshots?day=2026-12-08"
-    assert list_shots(client, member) == []
-    assert len(list_entries(client, member)) == 2

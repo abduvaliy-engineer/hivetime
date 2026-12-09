@@ -17,8 +17,10 @@ app.include_router(projects.router)
 app.include_router(time_entries.router)
 app.include_router(screenshots.router)
 app.include_router(dashboard.router)
-# htmx and the fonts are served from here so the dashboard needs nothing from outside the tailnet.
+# The fonts and logo are served from here so the login page needs nothing from outside the tailnet.
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"))
+if (dashboard.WEB_DIST / "assets").is_dir():
+    app.mount("/dashboard/assets", StaticFiles(directory=dashboard.WEB_DIST / "assets"))
 
 OUT_OF_RANGE = "A date or id is out of range"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
