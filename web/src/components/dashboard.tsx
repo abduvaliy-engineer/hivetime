@@ -46,6 +46,8 @@ import {
   type GroupKey,
   type Piece,
   type SheetRow,
+  type Shot,
+  stamp,
 } from "@/lib/dashboard"
 
 const SHADES = ["#ffffff14", "#ffb90240", "#ffb90280", "#ffb902bf", "#ffb902"]
@@ -203,8 +205,7 @@ export function Tiles({ pieces, today }: { pieces: Piece[]; today: number }) {
   )
 }
 
-export function RecentActivity() {
-  // Screenshots come with the desktop app's phase 4 (Q119); until then the card says so.
+export function RecentActivity({ shots }: { shots: Shot[] }) {
   return (
     <Card>
       <CardHeader>
@@ -214,9 +215,45 @@ export function RecentActivity() {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <Empty>
-          No screenshots yet. They appear here once the desktop app takes them.
-        </Empty>
+        {shots.length === 0 ? (
+          <Empty>
+            No screenshots yet. They appear here once the desktop app takes
+            them.
+          </Empty>
+        ) : (
+          <ul className="m-0 grid list-none grid-cols-2 gap-3 p-0 sm:grid-cols-3">
+            {shots.map((s) => (
+              <li key={s.id}>
+                <a
+                  href={`/dashboard/screenshots/${s.id}/image`}
+                  target="_blank"
+                  rel="noopener"
+                  aria-label={`Screenshot ${s.time}, ${s.person}, ${taskName(s.task)}, activity ${s.percent === null ? "not measured" : `${s.percent}%`}`}
+                  className="group/shot relative block aspect-[16/10] overflow-hidden rounded-md border bg-muted outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <img
+                    src={`/dashboard/screenshots/${s.id}/image`}
+                    alt=""
+                    loading="lazy"
+                    className="size-full object-cover"
+                  />
+                  {/* Dim with the pill and stamp on hover and keyboard focus (Q125). */}
+                  <span className="absolute inset-0 flex flex-col items-center justify-center bg-[#111111b3] opacity-0 transition-opacity duration-150 group-hover/shot:opacity-100 group-focus-visible/shot:opacity-100 motion-reduce:transition-none">
+                    <span className="rounded-full bg-background px-2.5 py-1 text-xs">
+                      View screen
+                    </span>
+                    <span className="absolute bottom-1.5 font-mono text-[11px] text-white">
+                      {stamp(s.date, s.time)}
+                    </span>
+                  </span>
+                  <Badge className="absolute top-1.5 right-1.5 font-mono">
+                    {s.percent === null ? "–" : `${s.percent}%`}
+                  </Badge>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
       </CardContent>
     </Card>
   )

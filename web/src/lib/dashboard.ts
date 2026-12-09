@@ -22,6 +22,17 @@ export type SheetRow = {
   seconds: number
 }
 
+export type Shot = {
+  id: number
+  user_id: number
+  person: string
+  project: string
+  task: string
+  date: string
+  time: string
+  percent: number | null
+}
+
 export type Data = {
   me: { id: number; email: string; role: "owner" | "member"; organization: string }
   week: string
@@ -29,6 +40,8 @@ export type Data = {
   city: string
   pieces: Piece[]
   timesheet: SheetRow[]
+  shots: Shot[]
+  my_shots: Shot[]
 }
 
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -137,4 +150,16 @@ export function taskRows(pieces: Piece[]): TaskRow[] {
     rows.set(id, row)
   }
   return [...rows.values()].sort((a, b) => b.seconds - a.seconds)
+}
+
+// "Tue, Dec 8, 2026 14:44": the date is read in UTC so the browser's own zone never moves it.
+export function stamp(date: string, time: string): string {
+  const day = new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  })
+  return `${day} ${time}`
 }

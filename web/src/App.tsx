@@ -206,7 +206,7 @@ export function App() {
             </header>
             <Tiles pieces={pieces} today={today} />
             <div className="grid gap-4 lg:grid-cols-2">
-              <RecentActivity />
+              <RecentActivity shots={all ? data.shots : data.my_shots} />
               <Timesheet rows={rows} everyone={all} />
             </div>
             <div className="flex flex-wrap items-start gap-4">

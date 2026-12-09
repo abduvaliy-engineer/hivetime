@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.db import get_session
 from app.dependencies import dashboard_user
 from app.models import User
+from app.routers import screenshots as screenshot_api
 from app.services import auth, dashboard
 
 # Pages are for people. The OpenAPI spec stays the contract with the desktop app.
@@ -110,6 +111,23 @@ def dashboard_data(
         The page's data as JSON.
     """
     return dashboard.overview(session, user, today or dashboard.local_today())
+
+
+@router.get("/dashboard/screenshots/{shot_id}/image")
+def screenshot_image(
+    shot_id: int, user: User = Depends(dashboard_user), session: Session = Depends(get_session)
+) -> Response:
+    """Send the JPEG of a screenshot the user can see, for the Recent activity card.
+
+    Args:
+        shot_id: Id of the screenshot.
+        user: The logged-in Owner (everyone's) or Member (their own), from the cookie.
+        session: Database session.
+
+    Returns:
+        The image, or 404.
+    """
+    return screenshot_api.screenshot_image(shot_id, user, session)
 
 
 @router.get("/dashboard")
