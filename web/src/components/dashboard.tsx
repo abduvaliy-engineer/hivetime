@@ -229,7 +229,7 @@ export function RecentActivity({ shots }: { shots: Shot[] }) {
                   target="_blank"
                   rel="noopener"
                   aria-label={`Screenshot ${s.time}, ${s.person}, ${taskName(s.task)}, activity ${s.percent === null ? "not measured" : `${s.percent}%`}`}
-                  className="group/shot relative block aspect-[16/10] overflow-hidden rounded-md border bg-muted outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  className="group/shot @container relative block aspect-[16/10] overflow-hidden rounded-md border bg-muted outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <img
                     src={`/dashboard/screenshots/${s.id}/image`}
@@ -242,7 +242,7 @@ export function RecentActivity({ shots }: { shots: Shot[] }) {
                     <span className="rounded-full bg-background px-2.5 py-1 text-xs">
                       View screen
                     </span>
-                    <span className="absolute bottom-1.5 font-mono text-[11px] text-white">
+                    <span className="absolute bottom-1.5 hidden font-mono text-[11px] whitespace-nowrap text-white @min-[11rem]:block">
                       {stamp(s.date, s.time)}
                     </span>
                   </span>
