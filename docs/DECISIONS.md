@@ -48,7 +48,7 @@
 - Q50: Web pages: Dashboard, Time, Projects, Members. No Clients, Tags, Calendar, Timesheet, Import, Billing or web timer.
 - Q51: Dashboard cards: Last 7 days (hours + activity %), Team now, Recently tracked tasks, This week table, Changes with reasons. No heatmap.
 - Q52: Finish the idle + activity branch (real run) before the redesign.
-- Q53: The API accepts the httpOnly login cookie too; Origin check covers cookie writes to /api.
+- Q53: Not built yet (Q164). The API accepts the httpOnly login cookie too; Origin check covers cookie writes to /api.
 - Q54: Jinja2 pages are deleted once the React pages replace them.
 - Q55: Backend before the web dashboard. Target: up to about 1,000 people across several organizations the Owner sets up; still invite-only and tailnet-only. Public sign-up (C) later, without a rewrite. Overturns Q11: Postgres now.
 - Q56: Grow the current FastAPI server in small test-first PRs; no rewrite.
@@ -155,6 +155,8 @@
 - Q161: On ME (and for a Member) a My tasks card sits where Team now sits on ALL: each task tracked this week once, longest first, with its project, the last day tracked and its time.
 - Q162: Task status (to do, in progress, waiting) is phased: none now; reading it from Linear is a later release, grilled with the Projects page. A hivetime-only status field is not planned, so status is not kept in two places.
 - Q163: Honeycomb hexagons stop growing at about 28px wide, so This week stays compact on wide screens.
+- Q164: Recent activity shows the latest 6 screenshots of last week and this week, ME the viewer's own and ALL everyone's in scope, from `/dashboard/data`. The images come from `/dashboard/screenshots/{id}/image` with the login cookie, because the API takes only a bearer token today (Q53 is not built). View only: deleting a screenshot from the web comes later; the API delete still works.
+- Q165: The Jinja2 Screenshots page from the screenshots release is removed with the other old pages (Q150).
 - Q149: The server image builds `web/` in a node stage and serves it from `/web/dist` (`WEB_DIST`). The Jinja2 login form and its Dashboard link skip htmx boost so the React page always loads in full.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
 - Q142: `hivetime.sh` at the repo root installs the desktop app per user by building it from source with cargo (`~/.local/bin`, a desktop entry and icon). No sudo, no prebuilt binaries.
