@@ -551,12 +551,19 @@ impl App {
     }
 
     /// Closes the window; eframe then runs on_exit, which stops the timer (Q166).
-    fn quit(&self, _ctx: &egui::Context) {}
+    fn quit(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 
     /// Ctrl+Q quits from any screen, since tiling compositors draw no close button (Q166).
-    fn quit_on_shortcut(&self, _ctx: &egui::Context) {}
+    fn quit_on_shortcut(&self, ctx: &egui::Context) {
+        let ctrl_q = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q);
+        if ctx.input_mut(|input| input.consume_shortcut(&ctrl_q)) {
+            self.quit(ctx);
+        }
+    }
 
-    /// "Last synced", who is logged in, and Log out, pinned to the bottom of the left column.
+    /// "Last synced", who is logged in, Log out and Quit, pinned to the bottom of the left column.
     fn account_footer(&mut self, ui: &mut egui::Ui) {
         let synced = self.last_synced.map_or("Not synced yet".into(), |at| {
             format!("Last synced {}", local_time(at))
@@ -582,6 +589,16 @@ impl App {
                         .min_size(egui::vec2(0.0, 32.0));
                 if ui.add(out).clicked() {
                     self.log_out();
+                }
+                let quit =
+                    egui::Button::new(egui::RichText::new("Quit").size(13.0).color(theme::DIM))
+                        .min_size(egui::vec2(0.0, 32.0));
+                if ui
+                    .add(quit)
+                    .on_hover_text("Quit hivetime (Ctrl+Q)")
+                    .clicked()
+                {
+                    self.quit(ui.ctx());
                 }
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -1160,6 +1177,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.quit_on_shortcut(ctx);
         let events: Vec<_> = self
             .idle_events
             .iter()
