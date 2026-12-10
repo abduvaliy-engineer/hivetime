@@ -15,15 +15,30 @@ from app.db import Base, get_session
 from app.main import app
 
 
+# These modules stay on SQLite even under TEST_DATABASE_URL (Q83).
+SQLITE_ONLY = {"test_migrations", "test_members", "test_health"}
+
+
 @pytest.fixture
-def engine():
-    """Yield a fresh in-memory database with every table created.
+def engine(request):
+    """Yield a database with every table created and empty.
+
+    In-memory SQLite by default. When TEST_DATABASE_URL is set (Q59) that database is used instead and its tables are
+    dropped and created again for each test, so never point it at a database whose data matters.
+
+    Args:
+        request: The running test, to tell which module asks.
 
     Returns:
-        An engine whose single connection is shared across threads.
+        An engine on the test database.
     """
-    # StaticPool because the test client handles requests on another thread, which would otherwise get its own empty database.
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    url = os.environ.get("TEST_DATABASE_URL")
+    if url and request.module.__name__ not in SQLITE_ONLY:
+        engine = create_engine(url)
+        Base.metadata.drop_all(engine)
+    else:
+        # StaticPool because the test client handles requests on another thread, which would otherwise get its own empty database.
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     yield engine
     engine.dispose()

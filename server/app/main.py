@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
+from psycopg.errors import NumericValueOutOfRange
 from sqlalchemy.exc import StatementError
 from starlette.middleware.base import RequestResponseEndpoint
 
@@ -42,7 +43,7 @@ def out_of_range(request: Request, exc: OverflowError) -> Response:
 
 @app.exception_handler(StatementError)
 def statement_error(request: Request, exc: StatementError) -> Response:
-    """Answer 422 for an overflow SQLAlchemy wrapped while binding a value, and re-raise anything else.
+    """Answer 422 for an overflow SQLAlchemy wrapped while binding a value or Postgres refused, and re-raise anything else.
 
     Args:
         request: The incoming request.
@@ -54,7 +55,7 @@ def statement_error(request: Request, exc: StatementError) -> Response:
     Raises:
         StatementError: If the cause is anything else, so it still shows as a server error.
     """
-    if isinstance(exc.orig, OverflowError):
+    if isinstance(exc.orig, (OverflowError, NumericValueOutOfRange)):
         return out_of_range(request, exc.orig)
     raise exc
 
