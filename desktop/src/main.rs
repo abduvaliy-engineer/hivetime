@@ -550,7 +550,20 @@ impl App {
             .show(ctx, |ui| self.task_pane(ctx, ui, &tracked));
     }
 
-    /// "Last synced", who is logged in, and Log out, pinned to the bottom of the left column.
+    /// Closes the window; eframe then runs on_exit, which stops the timer (Q166).
+    fn quit(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Ctrl+Q quits from any screen, since tiling compositors draw no close button (Q166).
+    fn quit_on_shortcut(&self, ctx: &egui::Context) {
+        let ctrl_q = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q);
+        if ctx.input_mut(|input| input.consume_shortcut(&ctrl_q)) {
+            self.quit(ctx);
+        }
+    }
+
+    /// "Last synced", who is logged in, Log out and Quit, pinned to the bottom of the left column.
     fn account_footer(&mut self, ui: &mut egui::Ui) {
         let synced = self.last_synced.map_or("Not synced yet".into(), |at| {
             format!("Last synced {}", local_time(at))
@@ -576,6 +589,16 @@ impl App {
                         .min_size(egui::vec2(0.0, 32.0));
                 if ui.add(out).clicked() {
                     self.log_out();
+                }
+                let quit =
+                    egui::Button::new(egui::RichText::new("Quit").size(13.0).color(theme::DIM))
+                        .min_size(egui::vec2(0.0, 32.0));
+                if ui
+                    .add(quit)
+                    .on_hover_text("Quit hivetime (Ctrl+Q)")
+                    .clicked()
+                {
+                    self.quit(ui.ctx());
                 }
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -1154,6 +1177,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.quit_on_shortcut(ctx);
         let events: Vec<_> = self
             .idle_events
             .iter()
@@ -1749,6 +1773,58 @@ mod tests {
         eframe::App::on_exit(&mut app, None);
         assert_eq!(app.running, None);
         assert!(stored(&app).entries().unwrap()[0].stopped_at.is_some());
+    }
+
+    /// Runs one frame with these keyboard events and returns the commands sent to the window.
+    fn commands_after(app: &App, events: Vec<egui::Event>) -> Vec<egui::ViewportCommand> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run(input, |ctx| app.quit_on_shortcut(ctx));
+        output
+            .viewport_output
+            .remove(&egui::ViewportId::ROOT)
+            .map(|viewport| viewport.commands)
+            .unwrap_or_default()
+    }
+
+    fn key_q(modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Q,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn ctrl_q_closes_the_window() {
+        let app = tracking("ctrl-q");
+        let commands = commands_after(&app, vec![key_q(egui::Modifiers::COMMAND)]);
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+    }
+
+    #[test]
+    fn q_without_ctrl_does_not_close_the_window() {
+        let app = tracking("plain-q");
+        let commands = commands_after(&app, vec![key_q(egui::Modifiers::NONE)]);
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+    }
+
+    #[test]
+    fn quit_closes_the_window() {
+        let app = tracking("quit");
+        let ctx = egui::Context::default();
+        let mut output = ctx.run(egui::RawInput::default(), |ctx| app.quit(ctx));
+        let commands = output
+            .viewport_output
+            .remove(&egui::ViewportId::ROOT)
+            .map(|viewport| viewport.commands)
+            .unwrap_or_default();
+        assert!(commands.contains(&egui::ViewportCommand::Close));
     }
 
     #[test]

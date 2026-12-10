@@ -157,6 +157,7 @@
 - Q163: Honeycomb hexagons stop growing at about 28px wide, so This week stays compact on wide screens.
 - Q164: Recent activity shows the latest 6 screenshots of last week and this week, ME the viewer's own and ALL everyone's in scope, from `/dashboard/data`. The images come from `/dashboard/screenshots/{id}/image` with the login cookie, because the API takes only a bearer token today (Q53 is not built). View only: deleting a screenshot from the web comes later; the API delete still works.
 - Q165: The Jinja2 Screenshots page from the screenshots release is removed with the other old pages (Q150).
+- Q166: The desktop app quits from a Quit button beside Log out and from Ctrl+Q on every screen, because Hyprland and GNOME on Wayland draw no close button for it. Quitting closes the window, so the timer stops as on any close. No tray, no hide-on-close.
 - Q149: The server image builds `web/` in a node stage and serves it from `/web/dist` (`WEB_DIST`). The Jinja2 login form and its Dashboard link skip htmx boost so the React page always loads in full.
 - Redesign order: one tab (page) at a time, each grilled, built and merged before the next.
 - Q142: `hivetime.sh` at the repo root installs the desktop app per user by building it from source with cargo (`~/.local/bin`, a desktop entry and icon). No sudo, no prebuilt binaries.
