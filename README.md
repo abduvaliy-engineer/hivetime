@@ -2,7 +2,7 @@
 
 Self-hosted time tracker in the spirit of Hubstaff: a Rust desktop app that tracks time on project tasks, and a Python server with a web dashboard.
 
-- `desktop/`: Rust + egui tracker app
+- `desktop/`: Rust + egui tracker app for Windows, macOS and Linux
 - `server/`: FastAPI API, serves the web dashboard at `/dashboard`
 - `web/`: React + Vite + shadcn/ui dashboard, built into the server image
 
@@ -20,7 +20,24 @@ git clone https://github.com/abduvaliy-engineer/hivetime.git && cd hivetime
 ./hivetime.sh uninstall        # keeps your login and time entries; --purge deletes them
 ```
 
-It needs `git` and `cargo` ([rustup](https://rustup.rs)), builds from source and installs to `~/.local/bin` with a launcher entry. Releases are `vX.Y.Z` tags, see `docs/RELEASING.md` and `CHANGELOG.md`.
+It needs `git` and `cargo` ([rustup](https://rustup.rs)), builds from source and installs to `~/.local/bin` with a launcher entry (Linux) or `~/Applications/hivetime.app` (macOS). Releases are `vX.Y.Z` tags, see `docs/RELEASING.md` and `CHANGELOG.md`.
+
+On Windows, in PowerShell (needs `git`, [rustup](https://rustup.rs) and the Visual Studio Build Tools with "Desktop development with C++"):
+
+```powershell
+git clone https://github.com/abduvaliy-engineer/hivetime.git; cd hivetime
+powershell -ExecutionPolicy Bypass -File .\hivetime.ps1 install   # also: update, status, version, uninstall [-Purge]
+```
+
+It installs to `%LOCALAPPDATA%\Programs\hivetime` with a Start menu shortcut, no administrator rights.
+
+What each system needs at run time:
+
+| | Idle and activity % | Screenshots | Notifications |
+|---|---|---|---|
+| Windows | built in | built in | built in |
+| macOS | built in | Screen Recording permission (asked once) | built in |
+| Linux | a compositor with `ext-idle-notify` v2 (Hyprland, Sway, KDE); none on X11 or GNOME | `grim` (wlroots compositors) | `notify-send` |
 
 ## Server
 

@@ -3,14 +3,22 @@
 set -euo pipefail
 
 REPO_URL=${HIVETIME_REPO:-https://github.com/abduvaliy-engineer/hivetime.git}
+OS=$(uname -s)
 DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
-CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/hivetime
-DATA_DIR=$DATA_HOME/hivetime
+if [ "$OS" = Darwin ]; then
+    # Where the app keeps its login and time entries on macOS (the dirs crate's config and data dir).
+    CONFIG_DIR="$HOME/Library/Application Support/hivetime"
+    DATA_DIR=$CONFIG_DIR
+else
+    CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/hivetime
+    DATA_DIR=$DATA_HOME/hivetime
+fi
 SRC_DIR=$DATA_DIR/src
 STAMP=$DATA_DIR/installed
 BIN=$HOME/.local/bin/hivetime
 DESKTOP_FILE=$DATA_HOME/applications/hivetime.desktop
 ICON=$DATA_HOME/icons/hicolor/256x256/apps/hivetime.png
+APP=$HOME/Applications/hivetime.app
 
 usage() {
     cat <<EOF
@@ -27,7 +35,8 @@ Commands:
   status                     Show what is installed and what is available.
   version                    Print the installed version.
 
-Needs git and cargo (https://rustup.rs). Installs to ~/.local/bin, no sudo.
+Needs git and cargo (https://rustup.rs). Installs to ~/.local/bin (and
+~/Applications/hivetime.app on macOS), no sudo. Windows: use hivetime.ps1.
 EOF
 }
 
@@ -41,15 +50,35 @@ need() {
     command -v "$1" >/dev/null 2>&1 || die "$1 is not installed. $2"
 }
 
+# The executable a process runs: /proc on Linux, ps on macOS (which has no /proc).
+exe_of() {
+    if [ "$OS" = Darwin ]; then
+        ps -o comm= -p "$1" 2>/dev/null
+    else
+        readlink "/proc/$1/exe" 2>/dev/null
+    fi
+}
+
 # True when this user runs the installed binary; another copy (a dev build, a second install) does not count.
 app_running() {
     local pid exe
     for pid in $(pgrep -x -u "$(id -u)" hivetime); do
-        exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || continue
+        exe=$(exe_of "$pid") || continue
         # A replaced binary reads "<path> (deleted)".
-        [ "${exe% (deleted)}" = "$BIN" ] && return 0
+        exe=${exe% (deleted)}
+        [ "$exe" = "$BIN" ] || [ "$exe" = "$APP/Contents/MacOS/hivetime" ] && return 0
     done
     return 1
+}
+
+# Copies a file into place with a mode; the rename replaces it, so a running copy keeps working.
+# macOS's install has no -D, so this stands in for `install -Dm<mode>` on both systems.
+put() {
+    local mode=$1 from=$2 to=$3
+    mkdir -p "$(dirname "$to")"
+    cp "$from" "$to.new"
+    chmod "$mode" "$to.new"
+    mv -f "$to.new" "$to"
 }
 
 # Read from the install record: a build older than --version would open its window instead.
@@ -96,6 +125,29 @@ cargo_version() {
     sed -n 's/^version = "\(.*\)"$/\1/p' "$SRC_DIR/desktop/Cargo.toml" | head -n 1
 }
 
+# A minimal app bundle so hivetime shows in Launchpad and Spotlight on macOS.
+write_app_bundle() {
+    local binary=$1
+    put 755 "$binary" "$APP/Contents/MacOS/hivetime"
+    put 644 "$SRC_DIR/desktop/assets/logo-256.png" "$APP/Contents/Resources/logo-256.png"
+    cat >"$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>hivetime</string>
+    <key>CFBundleDisplayName</key><string>hivetime</string>
+    <key>CFBundleIdentifier</key><string>com.github.abduvaliy-engineer.hivetime</string>
+    <key>CFBundleExecutable</key><string>hivetime</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$(cargo_version)</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSScreenCaptureUsageDescription</key><string>hivetime takes one screenshot per 10 minutes while the timer runs.</string>
+</dict>
+</plist>
+EOF
+}
+
 write_desktop_entry() {
     mkdir -p "$(dirname "$DESKTOP_FILE")"
     cat >"$DESKTOP_FILE" <<EOF
@@ -124,9 +176,13 @@ install_ref() {
     local target=${CARGO_TARGET_DIR:-$SRC_DIR/desktop/target}
     CARGO_TARGET_DIR=$target cargo build --quiet --release --locked --manifest-path "$SRC_DIR/desktop/Cargo.toml"
     # install replaces the file instead of writing into it, so a running copy keeps working.
-    install -Dm755 "$target/release/hivetime" "$BIN"
-    install -Dm644 "$SRC_DIR/desktop/assets/logo-256.png" "$ICON"
-    write_desktop_entry
+    put 755 "$target/release/hivetime" "$BIN"
+    if [ "$OS" = Darwin ]; then
+        write_app_bundle "$target/release/hivetime"
+    else
+        put 644 "$SRC_DIR/desktop/assets/logo-256.png" "$ICON"
+        write_desktop_entry
+    fi
     printf '%s %s %s\n' "$ref" "$(git -C "$SRC_DIR" rev-parse --short HEAD)" "$(cargo_version)" >"$STAMP"
     say "Installed $(installed_version) to $BIN"
     app_running && say "hivetime is running: restart it to use the new version."
@@ -184,7 +240,7 @@ cmd_uninstall() {
     # A running app holds an open time entry; closing it stops the timer cleanly first.
     app_running && die "hivetime is running. Close it first so the running timer is stopped and saved."
     rm -f "$BIN" "$DESKTOP_FILE" "$ICON" "$STAMP"
-    rm -rf "$SRC_DIR"
+    rm -rf "$SRC_DIR" "$APP"
     say "Removed the hivetime app."
     if [ "$purge" = 1 ]; then
         if [ "$yes" != 1 ]; then

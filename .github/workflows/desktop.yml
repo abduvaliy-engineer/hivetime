@@ -1,0 +1,86 @@
+# The desktop app builds, lints and tests on Windows, macOS and Linux (Q171).
+name: desktop
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths: ["desktop/**", "hivetime.sh", "hivetime.ps1", "scripts/test-hivetime-sh.sh", ".github/workflows/desktop.yml"]
+  push:
+    branches: [dev, main]
+    paths: ["desktop/**", "hivetime.sh", "hivetime.ps1", "scripts/test-hivetime-sh.sh", ".github/workflows/desktop.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  installer-unix:
+    name: hivetime.sh (${{ matrix.os }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - run: git config --global user.email ci@example.com && git config --global user.name ci
+      # A pull request is checked out detached; the installers clone this repo and need a branch HEAD.
+      - run: git switch -c ci-head
+      - run: bash scripts/test-hivetime-sh.sh
+
+  installer-windows:
+    name: hivetime.ps1 (windows-latest)
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - run: git switch -c ci-head
+      - name: install, status, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:HIVETIME_REPO = $PWD.Path
+          $env:CARGO_TARGET_DIR = Join-Path $PWD.Path 'desktop\target'
+          .\hivetime.ps1 install
+          if ($LASTEXITCODE -ne 0) { throw 'install failed' }
+          $bin = Join-Path $env:LOCALAPPDATA 'Programs\hivetime\hivetime.exe'
+          if (-not (Test-Path $bin)) { throw 'no hivetime.exe after install' }
+          $status = .\hivetime.ps1 status | Out-String
+          if ($status -notmatch 'installed: hivetime 0\.\d+\.\d+') { throw "status: $status" }
+          .\hivetime.ps1 uninstall
+          if (Test-Path $bin) { throw 'hivetime.exe still there after uninstall' }

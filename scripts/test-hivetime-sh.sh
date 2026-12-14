@@ -20,6 +20,17 @@ git -C "$HIVETIME_REPO" config user.name test
 sh=$root/hivetime.sh
 bin=$HOME/.local/bin/hivetime
 passed=0
+# Where hivetime.sh and the app keep things on this system (Q170).
+if [ "$(uname -s)" = Darwin ]; then
+    mac=1
+    config_dir="$HOME/Library/Application Support/hivetime"
+    data_dir=$config_dir
+else
+    mac=
+    config_dir=$XDG_CONFIG_HOME/hivetime
+    data_dir=$XDG_DATA_HOME/hivetime
+fi
+app=$HOME/Applications/hivetime.app
 
 check() {
     if eval "$2"; then
@@ -35,8 +46,13 @@ check "version before install says not installed" '"$sh" version | grep -q "not 
 
 "$sh" install >/dev/null
 check "install with no release builds the default branch" '[ -x "$bin" ] && "$bin" --version | grep -q "^hivetime 0\.1\.0$"'
-check "install adds a desktop entry" 'grep -q "^Exec=$bin$" "$XDG_DATA_HOME/applications/hivetime.desktop"'
-check "install adds the icon" '[ -f "$XDG_DATA_HOME/icons/hicolor/256x256/apps/hivetime.png" ]'
+if [ -n "$mac" ]; then
+    check "install adds an app bundle" '[ -x "$app/Contents/MacOS/hivetime" ] && grep -q "<string>hivetime</string>" "$app/Contents/Info.plist"'
+    check "the bundle carries the icon" '[ -f "$app/Contents/Resources/logo-256.png" ]'
+else
+    check "install adds a desktop entry" 'grep -q "^Exec=$bin$" "$XDG_DATA_HOME/applications/hivetime.desktop"'
+    check "install adds the icon" '[ -f "$XDG_DATA_HOME/icons/hicolor/256x256/apps/hivetime.png" ]'
+fi
 check "status shows the branch build" '"$sh" status | grep -q "installed: hivetime 0.1.0"'
 
 git -C "$HIVETIME_REPO" tag v0.1.0
@@ -48,19 +64,19 @@ git -C "$HIVETIME_REPO" tag v0.2.0
 check "a tag that disagrees with Cargo.toml is refused" '! "$sh" install v0.2.0 >/dev/null 2>&1'
 check "the refused tag left the installed release alone" '"$bin" --version | grep -q "^hivetime 0\.1\.0$"'
 
-mkdir -p "$XDG_CONFIG_HOME/hivetime" && echo '{}' > "$XDG_CONFIG_HOME/hivetime/config.json"
-touch "$XDG_DATA_HOME/hivetime/hivetime.db"
+mkdir -p "$config_dir" && echo '{}' > "$config_dir/config.json"
+touch "$data_dir/hivetime.db"
 # A stand-in named hivetime: another copy of the app that must not block uninstall.
 cp "$(command -v sleep)" "$tmp/hivetime" && "$tmp/hivetime" 30 &
 other=$!
 sleep 1
 check "another hivetime copy running does not block uninstall" '"$sh" uninstall >/dev/null'
 kill "$other" 2>/dev/null || true
-check "uninstall removes the app" '[ ! -e "$bin" ] && [ ! -e "$XDG_DATA_HOME/applications/hivetime.desktop" ]'
-check "uninstall removes the source clone" '[ ! -e "$XDG_DATA_HOME/hivetime/src" ]'
-check "uninstall keeps the config and time entries" '[ -f "$XDG_CONFIG_HOME/hivetime/config.json" ] && [ -f "$XDG_DATA_HOME/hivetime/hivetime.db" ]'
+check "uninstall removes the app" '[ ! -e "$bin" ] && [ ! -e "$XDG_DATA_HOME/applications/hivetime.desktop" ] && [ ! -e "$app" ]'
+check "uninstall removes the source clone" '[ ! -e "$data_dir/src" ]'
+check "uninstall keeps the config and time entries" '[ -f "$config_dir/config.json" ] && [ -f "$data_dir/hivetime.db" ]'
 "$sh" uninstall --purge --yes >/dev/null
-check "uninstall --purge removes config and time entries" '[ ! -e "$XDG_CONFIG_HOME/hivetime" ] && [ ! -e "$XDG_DATA_HOME/hivetime" ]'
+check "uninstall --purge removes config and time entries" '[ ! -e "$config_dir" ] && [ ! -e "$data_dir" ]'
 check "an unknown command fails with usage" '! "$sh" frobnicate >/dev/null 2>&1'
 
 echo "ok: $passed checks passed"
