@@ -8,8 +8,10 @@ from sqlalchemy.orm import DeclarativeBase, Session
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./hivetime.db")
 
-# shortcut: SQLite only, FastAPI moves a connection across threads; drop the arg when moving to Postgres (Q11).
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+# SQLite only: FastAPI moves a connection across threads, and psycopg refuses the unknown argument.
+engine = create_engine(
+    DATABASE_URL, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+)
 
 
 class Base(DeclarativeBase):

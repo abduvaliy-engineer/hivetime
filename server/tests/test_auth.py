@@ -1,5 +1,6 @@
 """Tests for registration, login, tokens and the Owner and Member roles."""
 
+from contextlib import closing
 from types import SimpleNamespace
 
 from sqlalchemy import text
@@ -23,12 +24,14 @@ def register(client, **overrides):
         An object with the status_code the old sign-up API answered: 201, or 409 for a taken email.
     """
     body = {**OWNER, **overrides}
-    session = next(app.dependency_overrides[get_session]())
-    try:
-        user = auth.register(session, body["email"].lower(), body["password"], body["organization_name"])
-    except auth.EmailTaken:
-        return SimpleNamespace(status_code=409)
-    return SimpleNamespace(status_code=201, user_id=user.id)
+    # Closed on return: an open session holds a Postgres transaction that blocks the next test's drop_all.
+    with closing(app.dependency_overrides[get_session]()) as sessions:
+        session = next(sessions)
+        try:
+            user = auth.register(session, body["email"].lower(), body["password"], body["organization_name"])
+        except auth.EmailTaken:
+            return SimpleNamespace(status_code=409)
+        return SimpleNamespace(status_code=201, user_id=user.id)
 
 
 def login(client, email=OWNER["email"], password=OWNER["password"]):
