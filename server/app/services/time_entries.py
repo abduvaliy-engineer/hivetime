@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -211,8 +211,8 @@ def list_changes(
     Args:
         session: Database session.
         user: The logged-in user. An Owner gets the organization's, a Member those of their own entries.
-        start: If given, only changes made at or after this moment.
-        stop: If given, only changes made before this moment.
+        start: With `stop`, only changes to time inside this window, before or after the change.
+        stop: Moment the window ends.
 
     Returns:
         The changes, newest first, with the entry, its user, task and project and the changer loaded.
@@ -231,10 +231,14 @@ def list_changes(
         changes = changes.where(User.organization_id == user.organization_id)
     else:
         changes = changes.where(TimeEntry.user_id == user.id)
-    if start:
-        changes = changes.where(TimeEntryChange.changed_at >= start)
-    if stop:
-        changes = changes.where(TimeEntryChange.changed_at < stop)
+    if start and stop:
+        # The new times are null for a delete, which leaves the old ones to match.
+        changes = changes.where(
+            or_(
+                and_(TimeEntryChange.old_stopped_at > start, TimeEntryChange.old_started_at < stop),
+                and_(TimeEntryChange.new_stopped_at > start, TimeEntryChange.new_started_at < stop),
+            )
+        )
     return session.scalars(changes.order_by(TimeEntryChange.changed_at.desc(), TimeEntryChange.id.desc())).all()
 
 

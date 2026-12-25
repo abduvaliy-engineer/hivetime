@@ -1,6 +1,39 @@
-import { expect, test } from "vitest"
+import { describe, expect, test } from "vitest"
 
-import { change, hms, level, stamp, taskName, taskRows, type Piece } from "./dashboard"
+import {
+  change,
+  hms,
+  level,
+  readData,
+  stamp,
+  taskName,
+  taskRows,
+  type Piece,
+} from "./dashboard"
+
+describe("reading /dashboard/data", () => {
+  test("a redirect to the login page means the session is lost", async () => {
+    const page = new Response("<html></html>", {
+      headers: { "content-type": "text/html" },
+    })
+    // Only fetch sets redirected, so a hand-made Response needs it defined.
+    Object.defineProperty(page, "redirected", { value: true })
+
+    expect(await readData(page)).toBeNull()
+  })
+
+  test("a 500 with a text body is an error, not a lost session", async () => {
+    const crash = new Response("Internal Server Error", { status: 500 })
+
+    await expect(readData(crash)).rejects.toThrow("500")
+  })
+
+  test("a 200 gives the JSON body", async () => {
+    const body = { week: "2026-12-07", today: "2026-12-08" }
+
+    expect(await readData(Response.json(body))).toEqual(body)
+  })
+})
 
 test("Linear task names show only the link text, even when cut", () => {
   expect(taskName("[BR-300: Attendance dashboard](https://linear.app/x")).toBe(

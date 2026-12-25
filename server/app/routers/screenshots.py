@@ -172,7 +172,8 @@ def delete_screenshot(
 ) -> None:
     """Delete a screenshot you can see. Its 10-minute block stops counting: the time entry is cut around it.
 
-    The `reason` is kept in the change history of the time entry.
+    The `reason` is kept in the change history of the time entry. An entry that was already trimmed so that the block
+    lies outside it does not change, and then nothing is added to its history.
 
     \f
     Args:

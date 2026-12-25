@@ -3,7 +3,10 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 from test_auth import bearer, token_for
 
 # The fixtures are imported so pytest finds them in this module too.
@@ -140,6 +143,50 @@ def test_a_screenshot_needs_a_login(client):
     assert upload_shot(client, {}).status_code == 401
 
 
+def test_an_upload_that_cannot_be_saved_leaves_no_file(client, member, task, screenshot_dir, monkeypatch):  # noqa: F811
+    uploaded(client, member, task)
+
+    def locked(session):
+        raise OperationalError("COMMIT", {}, Exception("database is locked"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Session, "commit", locked)
+        # This client answers 500 like a real server instead of raising the error into the test.
+        failed = upload_shot(TestClient(client.app, raise_server_exceptions=False), member)
+
+    assert failed.status_code == 500
+    assert list(screenshot_dir.iterdir()) == []
+    # The app sends it again on the next sync.
+    assert upload_shot(client, member).status_code == 201
+    assert len(list(screenshot_dir.iterdir())) == 1
+
+
+def test_a_new_screenshot_never_takes_the_file_name_of_a_deleted_one(client, member, task, screenshot_dir):  # noqa: F811
+    uploaded(client, member, task)
+    shot = uploaded_shot(client, member)
+    [old] = screenshot_dir.iterdir()
+    assert delete_shot(client, member, shot).status_code == 204
+
+    # SQLite gives the freed id to the next row.
+    uploaded_shot(client, member, client_id=OTHER_SHOT_ID, taken_at="2026-12-08T09:05:00Z")
+
+    [new] = screenshot_dir.iterdir()
+    assert new.name != old.name
+
+
+def test_a_screenshot_stored_before_file_names_is_still_found_by_its_id(client, member, task, engine, screenshot_dir):  # noqa: F811
+    uploaded(client, member, task)
+    shot = uploaded_shot(client, member)
+    [file] = screenshot_dir.iterdir()
+    file.rename(screenshot_dir / f"{shot['id']}.jpg")
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE screenshots SET file_name = NULL"))
+
+    assert client.get(f"/api/screenshots/{shot['id']}/image", headers=member).content == JPEG
+    assert delete_shot(client, member, shot).status_code == 204
+    assert list(screenshot_dir.iterdir()) == []
+
+
 # Who sees them (Q104)
 
 
@@ -253,6 +300,29 @@ def test_deleting_the_screenshot_of_a_short_entry_deletes_the_entry(client, owne
     assert list_entries(client, member) == []
     [change] = client.get("/api/time-entries/changes", headers=owner).json()
     assert (change["action"], change["reason"]) == ("delete", REASON)
+
+
+@pytest.mark.parametrize(
+    "trim",
+    [
+        {"stopped_at": "2026-12-08T09:20:00Z"},
+        {"stopped_at": "2026-12-08T09:40:00Z"},
+        {"started_at": "2026-12-08T09:50:00Z"},
+        {"started_at": "2026-12-08T10:00:00Z"},
+    ],
+)
+def test_deleting_a_screenshot_outside_its_trimmed_entry_leaves_the_times_alone(client, owner, member, task, screenshot_dir, trim):  # noqa: F811
+    entry = uploaded(client, member, task)
+    shot = uploaded_shot(client, member)
+    trimmed = client.patch(f"/api/time-entries/{entry['id']}", json={**trim, "reason": REASON}, headers=member).json()
+
+    assert delete_shot(client, member, shot).status_code == 204
+
+    assert list_entries(client, member) == [trimmed]
+    assert list_shots(client, member) == []
+    assert list(screenshot_dir.iterdir()) == []
+    # Only the trim itself is in the history.
+    assert len(client.get("/api/time-entries/changes", headers=owner).json()) == 1
 
 
 def test_a_member_cannot_delete_someone_elses_screenshot(client, owner, member, task):  # noqa: F811

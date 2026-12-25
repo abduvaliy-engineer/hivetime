@@ -218,7 +218,7 @@ class TimeEntryChange(Base):
 
 
 class Screenshot(Base):
-    """One image of the screen per 10-minute block of a time entry (Q102). The file lives on disk, named by id."""
+    """One image of the screen per 10-minute block of a time entry (Q102). The file lives on disk."""
 
     __tablename__ = "screenshots"
     # The desktop app makes up client_id, so a repeated sync upload hits this constraint instead of duplicating it.
@@ -230,3 +230,5 @@ class Screenshot(Base):
     entry_id: Mapped[int] = mapped_column(ForeignKey("time_entries.id"), index=True)
     entry: Mapped[TimeEntry] = relationship()
     taken_at: Mapped[datetime] = mapped_column(UtcDateTime, index=True)
+    # Random, because SQLite reuses a deleted row's id. None for older screenshots, whose file is named by id.
+    file_name: Mapped[str | None]

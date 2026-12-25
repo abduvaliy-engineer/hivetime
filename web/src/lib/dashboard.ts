@@ -44,6 +44,13 @@ export type Data = {
   my_shots: Shot[]
 }
 
+// Null means the session is lost: the server redirects to the login page, and fetch follows it.
+export async function readData(res: Response): Promise<Data | null> {
+  if (res.redirected) return null
+  if (!res.ok) throw new Error(String(res.status))
+  return res.json()
+}
+
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 export function hms(seconds: number): string {
@@ -162,4 +169,20 @@ export function stamp(date: string, time: string): string {
     timeZone: "UTC",
   })
   return `${day} ${time}`
+}
+
+// "Mon, Dec 7 – Sun, Dec 13, 2026", the line under a page title (Q115).
+export function weekRange(week: string): string {
+  const day = (offset: number, year: boolean) =>
+    new Date(Date.parse(week) + offset * 86_400_000).toLocaleDateString(
+      "en-US",
+      {
+        timeZone: "UTC",
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        ...(year ? { year: "numeric" } : {}),
+      }
+    )
+  return `${day(0, false)} – ${day(6, true)}`
 }

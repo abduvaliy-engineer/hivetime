@@ -23,6 +23,18 @@ def label(user: User) -> str:
     return f"{user.email} (removed)" if user.removed else user.email
 
 
+def viewer(user: User) -> dict[str, Any]:
+    """Describe the logged-in user for the web app's sidebar and role checks.
+
+    Args:
+        user: The logged-in user.
+
+    Returns:
+        Their id, email, role and organization name.
+    """
+    return {"id": user.id, "email": user.email, "role": user.role.value, "organization": user.organization.name}
+
+
 # Entries carry no timezone yet; until they do, every entry is read on Tashkent's clock (Q91).
 ENTRY_ZONE = ZoneInfo("Asia/Tashkent")
 ENTRY_CITY = "Tashkent"
@@ -87,7 +99,7 @@ def overview(session: Session, user: User, today: date) -> dict[str, Any]:
             })
     shots = screenshots.list_screenshots(session, user, start, stop)
     return {
-        "me": {"id": user.id, "email": user.email, "role": user.role.value, "organization": user.organization.name},
+        "me": viewer(user),
         "week": monday.isoformat(),
         "today": today.isoformat(),
         "city": ENTRY_CITY,
