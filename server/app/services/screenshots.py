@@ -36,9 +36,9 @@ def path(shot: Screenshot) -> Path:
         shot: The screenshot.
 
     Returns:
-        The file path, named by the screenshot's id.
+        The file path. A screenshot stored before file names were kept has its file named by id.
     """
-    return SCREENSHOTS_DIR / f"{shot.id}.jpg"
+    return SCREENSHOTS_DIR / (shot.file_name or f"{shot.id}.jpg")
 
 
 def block_start(moment: datetime) -> datetime:
@@ -62,11 +62,12 @@ def prune(session: Session, now: datetime) -> None:
         now: The current moment.
     """
     old = session.scalars(select(Screenshot).where(Screenshot.taken_at < now - KEEP)).all()
+    files = [path(shot) for shot in old]
     for shot in old:
         session.delete(shot)
     session.commit()
-    for shot in old:
-        path(shot).unlink(missing_ok=True)
+    for file in files:
+        file.unlink(missing_ok=True)
 
 
 def upload(
@@ -102,7 +103,13 @@ def upload(
         raise ScreenshotNotFound(entry_client_id)
     if not entry.started_at <= taken_at <= entry.stopped_at:
         raise NotInEntry
-    shot = Screenshot(client_id=client_id, user_id=user.id, entry_id=entry.id, taken_at=taken_at)
+    shot = Screenshot(
+        client_id=client_id,
+        user_id=user.id,
+        entry_id=entry.id,
+        taken_at=taken_at,
+        file_name=f"{uuid.uuid4()}.jpg",
+    )
     session.add(shot)
     try:
         session.flush()
@@ -110,8 +117,14 @@ def upload(
         session.rollback()
         return session.scalars(select(Screenshot).filter_by(user_id=user.id, client_id=client_id)).one(), False
     SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-    path(shot).write_bytes(jpeg)
-    session.commit()
+    file = path(shot)
+    try:
+        file.write_bytes(jpeg)
+        session.commit()
+    except Exception:
+        # Without its row nothing would ever delete the file.
+        file.unlink(missing_ok=True)
+        raise
     return shot, True
 
 
@@ -205,11 +218,13 @@ def _split_off(session: Session, user: User, entry: TimeEntry, start: datetime, 
 def delete_screenshot(session: Session, user: User, shot_id: int, reason: str) -> None:
     """Delete a screenshot and stop counting its block: the entry is trimmed, split or deleted (Q104).
 
+    When the entry was trimmed so that the block lies outside it, only the screenshot goes (Q176).
+
     Args:
         session: Database session.
         user: The logged-in user.
         shot_id: Id of the screenshot.
-        reason: Why, kept in the change history.
+        reason: Why, kept in the change history when the entry changes.
 
     Raises:
         ScreenshotNotFound: If the id is unknown or the user may not see it.
@@ -218,11 +233,18 @@ def delete_screenshot(session: Session, user: User, shot_id: int, reason: str) -
     entry = shot.entry
     block = block_start(shot.taken_at)
     cut_from, cut_to = max(block, entry.started_at), min(block + BLOCK, entry.stopped_at)
+    if cut_from >= cut_to:
+        file = path(shot)
+        session.delete(shot)
+        session.commit()
+        file.unlink(missing_ok=True)
+        return
     gone = session.scalars(
         select(Screenshot).where(
             Screenshot.entry_id == entry.id, Screenshot.taken_at >= block, Screenshot.taken_at < block + BLOCK
         )
     ).all()
+    files = [path(each) for each in gone]
     for each in gone:
         session.delete(each)
     session.execute(delete(ActivityBlock).where(ActivityBlock.entry_id == entry.id, ActivityBlock.block_start == block))
@@ -235,5 +257,5 @@ def delete_screenshot(session: Session, user: User, shot_id: int, reason: str) -
         time_entries.edit_entry(session, user, entry.id, {"started_at": cut_to}, reason)
     else:
         time_entries.delete_entry(session, user, entry.id, reason)
-    for each in gone:
-        path(each).unlink(missing_ok=True)
+    for file in files:
+        file.unlink(missing_ok=True)

@@ -12,3 +12,9 @@ All notable changes, newest first. Versions follow SemVer; see `docs/RELEASING.m
 - `hivetime.sh`: install, update, uninstall, status and version for the desktop app, built from source with cargo.
 - `hivetime --version`.
 - Screenshots: one per 10-minute block while the timer runs (grim, all monitors, JPEG 1280 px wide, "Screenshot taken" notification), uploaded offline-first after their time entry; Owner sees everyone's, a Member their own; deleting one with a reason cuts its block out of the time entry; kept 90 days.
+
+### Fixed
+
+- Deleting a screenshot whose 10-minute block lies outside its time entry, because the entry was trimmed later, removes only the screenshot. It used to make the entry longer.
+- Screenshot files get a random name that is never reused, so deleting one can no longer remove the file of a new upload. Files stored before keep their old name. Needs `alembic upgrade head`, which the Docker image runs at start.
+- A screenshot upload that fails to save leaves no file behind.

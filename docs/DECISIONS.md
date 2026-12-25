@@ -170,6 +170,7 @@
 - Q104: The Owner sees everyone's screenshots, a Member only their own. A Member (and the Owner) may delete a screenshot with a required reason; that 10-minute block's tracked time then stops counting: the time entry is cut around the block (trim, or split into two entries) and recorded as a Change with the reason, reusing the edit/delete-with-reason machinery. Activity blocks in the cut range go too.
 - Q105: Capture = all monitors stitched into one image (grim's default on Wayland/Hyprland), stored as JPEG about 1280 px wide; kept 90 days on the server, then deleted.
 - Q106: Screenshots upload offline-first like time entries: saved locally, uploaded by the sync loop after their time entry, idempotent by a client id; the local file is deleted once the server has it.
+- Q176: Deleting a screenshot whose block lies fully outside its time entry, because the entry was trimmed after the upload, removes only the screenshot: no time changes, so no Change is recorded and the reason is not kept. Q104 stays for every block that still overlaps.
 
 ## Spike results
 - egui 0.33 (glow) on Hyprland: 29 MB RssAnon, 72 MB PSS, 125 MB RSS (RSS is mostly shared Mesa/GL libs). Release binary 16 MB.
