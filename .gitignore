@@ -1,6 +1,7 @@
 .env
 *.db
 *.sqlite
+/server/screenshots/
 __pycache__/
 .venv/
 target/

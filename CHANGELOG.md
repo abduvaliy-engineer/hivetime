@@ -12,3 +12,8 @@ All notable changes, newest first. Versions follow SemVer; see `docs/RELEASING.m
 - `hivetime.sh`: install, update, uninstall, status and version for the desktop app, built from source with cargo.
 - `hivetime --version`.
 - Screenshots: one per 10-minute block while the timer runs (grim, all monitors, JPEG 1280 px wide, "Screenshot taken" notification), uploaded offline-first after their time entry; Owner sees everyone's, a Member their own; deleting one with a reason cuts its block out of the time entry; kept 90 days.
+
+### Fixed
+
+- Screenshot uploads no longer answer 500 on a server run without Docker: files now go to `screenshots/` beside the SQLite file. Docker keeps `/data/screenshots`. A server outside Docker that did use `/data/screenshots` must set `SCREENSHOTS_DIR` to it.
+- README: the local setup builds the web Dashboard, which answered 503 before, and lists the first steps after setup.

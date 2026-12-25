@@ -18,6 +18,6 @@ COPY . .
 COPY --from=web /web/dist /web/dist
 
 USER hivetime
-ENV PATH="/app/.venv/bin:$PATH" WEB_DIST=/web/dist
+ENV PATH="/app/.venv/bin:$PATH" WEB_DIST=/web/dist SCREENSHOTS_DIR=/data/screenshots
 EXPOSE 8300
 CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8300"]
