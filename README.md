@@ -36,3 +36,14 @@ docker compose up --build                       # same in Docker, data in the `d
 Settings are in `server/.env.example`. There is no sign-up: the Owner adds Members (`POST /api/members`) and removes them (`DELETE /api/members/{id}`), which ends their login but keeps their hours.
 
 In Docker: `docker compose exec server python -m app.cli create-owner --email ... --organization ...`.
+
+### Forgotten passwords and removed people
+
+There is no self-service password reset. Whoever administers the server runs these in `server/`, or in Docker as above:
+
+```sh
+uv run python -m app.cli set-password --email bob@example.com     # asks the new password, ends all their logins
+uv run python -m app.cli restore-member --email bob@example.com   # undoes a removal, their past hours are kept
+```
+
+A restored person logs in with the password they last had. If it may have leaked, run `set-password` before `restore-member`.

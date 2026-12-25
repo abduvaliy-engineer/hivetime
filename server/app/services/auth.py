@@ -28,7 +28,11 @@ class InvalidCredentials(Exception):
 
 
 class UserNotFound(Exception):
-    """The Owner's organization has no user with that id."""
+    """No user matches the given id or email."""
+
+
+class NotRemoved(Exception):
+    """The person to restore was never removed."""
 
 
 class CannotRemoveYourself(Exception):
@@ -196,3 +200,68 @@ def remove_member(session: Session, owner: User, user_id: int) -> None:
     user.removed_at = datetime.now(UTC)
     session.execute(delete(Token).where(Token.user_id == user.id))
     session.commit()
+
+
+def _user_by_email(session: Session, email: str) -> User:
+    """Find a user of any organization, removed people included.
+
+    Args:
+        session: Database session.
+        email: Login email, already normalized.
+
+    Returns:
+        The user.
+
+    Raises:
+        UserNotFound: If no user has that email.
+    """
+    user = session.scalar(select(User).where(User.email == email))
+    if user is None:
+        raise UserNotFound(email)
+    return user
+
+
+def set_password(session: Session, email: str, password: str) -> User:
+    """Replace a person's password and end all their logins (Q175).
+
+    Args:
+        session: Database session.
+        email: Login email, already normalized.
+        password: New plain password, hashed here and never stored.
+
+    Returns:
+        The user, who may be removed and then still cannot log in.
+
+    Raises:
+        UserNotFound: If no user has that email.
+    """
+    user = _user_by_email(session, email)
+    user.password_hash = _hasher.hash(password)
+    # A reset often follows a leak, so whoever holds an old token must log in again.
+    session.execute(delete(Token).where(Token.user_id == user.id))
+    session.commit()
+    return user
+
+
+def restore_member(session: Session, email: str) -> User:
+    """Undo a removal: the person can log in again with their password, and their hours were never gone (Q175).
+
+    Args:
+        session: Database session.
+        email: Login email, already normalized.
+
+    Returns:
+        The restored user.
+
+    Raises:
+        UserNotFound: If no user has that email.
+        NotRemoved: If the person was not removed.
+    """
+    user = _user_by_email(session, email)
+    if user.removed_at is None:
+        raise NotRemoved(email)
+    user.removed_at = None
+    # Removal deletes tokens, but a login racing it can leave one that would work again.
+    session.execute(delete(Token).where(Token.user_id == user.id))
+    session.commit()
+    return user
