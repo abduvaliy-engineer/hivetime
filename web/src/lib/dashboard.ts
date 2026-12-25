@@ -44,6 +44,13 @@ export type Data = {
   my_shots: Shot[]
 }
 
+// Null means the session is lost: the server redirects to the login page, and fetch follows it.
+export async function readData(res: Response): Promise<Data | null> {
+  if (res.redirected) return null
+  if (!res.ok) throw new Error(String(res.status))
+  return res.json()
+}
+
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 export function hms(seconds: number): string {

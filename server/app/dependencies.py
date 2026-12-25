@@ -70,3 +70,18 @@ def dashboard_user(token: Annotated[str | None, Cookie()] = None, session: Sessi
     if user is None:
         raise HTTPException(303, headers={"Location": "/login"})
     return user
+
+
+def dashboard_owner(user: User = Depends(dashboard_user)) -> User:
+    """Let only an Owner through on a dashboard route.
+
+    Args:
+        user: The logged-in user, from the cookie.
+
+    Returns:
+        The user, known to be an Owner.
+
+    Raises:
+        HTTPException: 403 if the user is a Member.
+    """
+    return require_owner(user)

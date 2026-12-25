@@ -1,6 +1,6 @@
 # web
 
-The React Dashboard page, built to static files that FastAPI serves at `/dashboard`.
+The React web app (Dashboard and Projects pages), built to static files that FastAPI serves at `/dashboard` and `/dashboard/projects`.
 
 ```sh
 npm ci
