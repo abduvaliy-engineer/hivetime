@@ -1,11 +1,15 @@
 //! hivetime desktop app: log in to the server, pick a task and track time on it.
+// A release build on Windows opens no console window beside the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod activity;
 mod api;
 mod config;
+mod notify;
 mod screenshot;
 mod store;
 mod theme;
+mod update;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -72,6 +76,10 @@ struct App {
     last_synced: Option<i64>,
     /// The Completed tab is open instead of Open.
     show_completed: bool,
+    /// Newer releases found by the update check (Q172).
+    update_events: Option<Receiver<String>>,
+    /// The newest release above this one, shown under "Last synced".
+    update_available: Option<String>,
 }
 
 impl App {
@@ -106,7 +114,21 @@ impl App {
             new_task: String::new(),
             last_synced: None,
             show_completed: false,
+            update_events: None,
+            update_available: None,
         })
+    }
+
+    /// Takes the newest release the update check has found, if any.
+    fn take_updates(&mut self) {
+        if let Some(version) = self
+            .update_events
+            .iter()
+            .flat_map(Receiver::try_iter)
+            .last()
+        {
+            self.update_available = Some(version);
+        }
     }
 
     /// Starts measuring input; called once an idle source is listening.
@@ -574,6 +596,17 @@ impl App {
                 ui.spinner();
             }
         });
+        if let Some(version) = &self.update_available {
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(update::notice(version))
+                        .size(12.0)
+                        .color(theme::PRIMARY),
+                )
+                .wrap(),
+            );
+        }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let (email, role) = match &self.user {
@@ -1211,6 +1244,7 @@ impl eframe::App for App {
         {
             self.message = message;
         }
+        self.take_updates();
         self.sync_when_due(ctx, now());
         ctx.request_repaint_after(Duration::from_secs(SYNC_EVERY as u64));
         if self.config.token.is_some() {
@@ -1334,14 +1368,16 @@ fn local(e: rusqlite::Error) -> ApiError {
 
 /// A Unix second as the local `HH:MM` the user sees on their clock.
 fn local_time(seconds: i64) -> String {
-    // shortcut: no timezone crate; `date` turns the second into local time, fine for a prompt shown at a human pace.
-    std::process::Command::new("date")
-        .args(["-d", &format!("@{seconds}"), "+%H:%M"])
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|text| text.trim().to_string())
-        .unwrap_or_else(|| clock(seconds % 86_400)[..5].to_string())
+    // The bundled SQLite knows the system timezone on every system, the same way the store finds local midnight.
+    rusqlite::Connection::open_in_memory()
+        .and_then(|db| {
+            db.query_row(
+                "SELECT strftime('%H:%M', ?1, 'unixepoch', 'localtime')",
+                [seconds],
+                |row| row.get(0),
+            )
+        })
+        .unwrap_or_else(|_| clock(seconds % 86_400)[..5].to_string())
 }
 
 /// A padded block of the left column with a 1 px line under it.
@@ -1540,9 +1576,7 @@ fn main() -> eframe::Result {
                                 "You were idle {} min. Open hivetime to keep or drop it.",
                                 away / 60
                             );
-                            let _ = std::process::Command::new("notify-send")
-                                .args(["hivetime", &text])
-                                .spawn();
+                            notify::show(&text);
                         }
                     }
                 }
@@ -1571,6 +1605,8 @@ fn main() -> eframe::Result {
                 }
             });
             app.worker_messages = Some(messages);
+            let ctx = cc.egui_ctx.clone();
+            app.update_events = Some(update::watch(move || ctx.request_repaint()));
             Ok(Box::new(app))
         }),
     )
@@ -2023,6 +2059,26 @@ mod tests {
     #[test]
     fn clock_stays_at_zero_when_the_system_clock_was_set_back() {
         assert_eq!(clock(-5), "00:00:00");
+    }
+
+    #[test]
+    fn local_time_of_local_midnight_is_midnight_on_every_system() {
+        let app = app("local-midnight", None);
+        let midnight = stored(&app).local_midnight(1_796_727_600).unwrap();
+        assert_eq!(local_time(midnight), "00:00");
+        assert_eq!(local_time(midnight + 9 * 3_600 + 5 * 60 + 59), "09:05");
+    }
+
+    #[test]
+    fn a_newer_release_from_the_update_check_shows_in_the_app() {
+        let mut app = app("update-notice", None);
+        let (sender, receiver) = mpsc::channel();
+        app.update_events = Some(receiver);
+        assert_eq!(app.update_available, None);
+        sender.send("0.2.0".to_string()).unwrap();
+        sender.send("0.3.0".to_string()).unwrap();
+        app.take_updates();
+        assert_eq!(app.update_available.as_deref(), Some("0.3.0"));
     }
 
     #[test]
