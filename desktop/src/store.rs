@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
+use crate::activity::BLOCK;
 use crate::api::{ActivityBlock, Project, Screenshot, TimeEntry};
 
 /// The time entry the timer is running on.
@@ -140,14 +141,18 @@ impl Store {
         Ok(())
     }
 
-    /// The activity blocks of an entry, oldest first.
+    /// The activity blocks that overlap a stopped entry, oldest first.
     fn activity(&self, client_id: &str) -> rusqlite::Result<Vec<ActivityBlock>> {
+        // The server refuses the whole entry for one block outside it, so it would never sync.
         self.conn
             .prepare(
-                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', block_start, 'unixepoch'), active_seconds
-                 FROM activity_blocks WHERE client_id = ?1 ORDER BY block_start",
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', b.block_start, 'unixepoch'), b.active_seconds
+                 FROM activity_blocks b JOIN time_entries e ON e.client_id = b.client_id
+                 WHERE b.client_id = ?1
+                   AND b.block_start < e.stopped_at AND b.block_start + ?2 > e.started_at
+                 ORDER BY b.block_start",
             )?
-            .query_map([client_id], |row| {
+            .query_map((client_id, BLOCK), |row| {
                 Ok(ActivityBlock {
                     block_start: row.get(0)?,
                     active_seconds: row.get(1)?,
@@ -832,6 +837,25 @@ mod tests {
                     active_seconds: 30
                 },
             ])
+        );
+    }
+
+    #[test]
+    fn blocks_that_do_not_overlap_their_entry_are_not_uploaded() {
+        let mut store = Store::open(&db_path("active-outside")).unwrap();
+        store.set_tracks_activity(true);
+        store.start(11, 1_200).unwrap();
+        // The 600 block ends as the entry starts and the 1800 block starts as it stops: the server refuses both.
+        for block in [600, 1_200, 1_800] {
+            store.add_active(block, 30).unwrap();
+        }
+        store.stop(1_800).unwrap();
+        assert_eq!(
+            store.unsynced().unwrap()[0].activity,
+            Some(vec![ActivityBlock {
+                block_start: "1970-01-01T00:20:00Z".into(),
+                active_seconds: 30
+            }])
         );
     }
 

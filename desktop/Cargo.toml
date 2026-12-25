@@ -15,10 +15,20 @@ serde_json = "1"
 # shortcut: http only because the server is reached over the tailnet, add the "rustls" feature when it gets https.
 ureq = { version = "3", default-features = false, features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
-# Already in the tree through eframe; jpeg and pnm shrink grim's capture into the uploaded JPEG.
-image = { version = "0.25", default-features = false, features = ["jpeg", "pnm"] }
+# Already in the tree through eframe; pnm reads grim's capture, png macOS's screencapture, jpeg is the upload.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "pnm"] }
 
 # The input-idle signal of Hyprland (ext-idle-notify v2) for idle time and activity %.
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+# Idle time from GetLastInputInfo and screenshots from GDI (Q168); notify-rust shows the WinRT toast.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+notify-rust = "4"

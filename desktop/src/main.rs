@@ -1,11 +1,15 @@
 //! hivetime desktop app: log in to the server, pick a task and track time on it.
+// A release build on Windows opens no console window beside the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod activity;
 mod api;
 mod config;
+mod notify;
 mod screenshot;
 mod store;
 mod theme;
+mod update;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +42,15 @@ enum Reply {
     TaskCompleted(i64, Result<(), ApiError>),
 }
 
+/// The open idle question and the time entry it is about (Q173).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct IdlePrompt {
+    /// Start of the entry the user was idle in, which tells it from any later one.
+    entry_started_at: i64,
+    since: i64,
+    back: i64,
+}
+
 struct App {
     config: Config,
     config_path: PathBuf,
@@ -59,7 +72,7 @@ struct App {
     /// Errors of the worker's screenshots and uploads, to show the user.
     worker_messages: Option<Receiver<String>>,
     /// An idle span of 5 minutes or more waiting for Keep or Drop (Q43).
-    idle_prompt: Option<(i64, i64)>,
+    idle_prompt: Option<IdlePrompt>,
     /// Unix second the active seconds are next written to disk.
     flush_at: i64,
     /// Read by the idle thread, which notifies even while the window is hidden.
@@ -72,6 +85,10 @@ struct App {
     last_synced: Option<i64>,
     /// The Completed tab is open instead of Open.
     show_completed: bool,
+    /// Newer releases found by the update check (Q172).
+    update_events: Option<Receiver<String>>,
+    /// The newest release above this one, shown under "Last synced".
+    update_available: Option<String>,
 }
 
 impl App {
@@ -106,7 +123,21 @@ impl App {
             new_task: String::new(),
             last_synced: None,
             show_completed: false,
+            update_events: None,
+            update_available: None,
         })
+    }
+
+    /// Takes the newest release the update check has found, if any.
+    fn take_updates(&mut self) {
+        if let Some(version) = self
+            .update_events
+            .iter()
+            .flat_map(Receiver::try_iter)
+            .last()
+        {
+            self.update_available = Some(version);
+        }
     }
 
     /// Starts measuring input; called once an idle source is listening.
@@ -151,7 +182,11 @@ impl App {
                     if back - since >= IDLE_LIMIT {
                         // Input before the break belongs to the running entry whatever the answer.
                         self.flush_activity(back);
-                        self.idle_prompt = Some((since, back));
+                        self.idle_prompt = Some(IdlePrompt {
+                            entry_started_at: started,
+                            since,
+                            back,
+                        });
                     }
                 }
             }
@@ -160,10 +195,15 @@ impl App {
 
     /// Keeps or drops the idle span the user was asked about.
     fn answer_idle(&mut self, answer: IdleAnswer, now: i64) {
-        let Some((since, back)) = self.idle_prompt.take() else {
+        let Some(prompt) = self.idle_prompt.take() else {
             return;
         };
-        let task = self.running.as_ref().map(|running| running.task_id);
+        let IdlePrompt { since, back, .. } = prompt;
+        let task = self
+            .running
+            .as_ref()
+            .filter(|running| running.started_at == prompt.entry_started_at)
+            .map(|running| running.task_id);
         let result = match (answer, task) {
             (IdleAnswer::Keep, _) | (_, None) => Ok(()),
             (IdleAnswer::DropAndContinue, Some(task)) => self.store.stop(since).and_then(|()| {
@@ -190,6 +230,8 @@ impl App {
         let Some(task_id) = self.task else {
             return;
         };
+        // The question ends with its entry, and unanswered means keep (Q173).
+        self.answer_idle(IdleAnswer::Keep, now);
         // Input so far belongs to the entry that was running, if any.
         self.flush_activity(now);
         match self.store.start(task_id, now) {
@@ -202,6 +244,8 @@ impl App {
 
     /// Stops the running time entry.
     fn stop_timer(&mut self, now: i64) {
+        // The question ends with its entry, and unanswered means keep (Q173).
+        self.answer_idle(IdleAnswer::Keep, now);
         self.flush_activity(now);
         self.timer_on.store(false, Ordering::Relaxed);
         match self.store.stop(now) {
@@ -574,6 +618,17 @@ impl App {
                 ui.spinner();
             }
         });
+        if let Some(version) = &self.update_available {
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(update::notice(version))
+                        .size(12.0)
+                        .color(theme::PRIMARY),
+                )
+                .wrap(),
+            );
+        }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let (email, role) = match &self.user {
@@ -611,7 +666,7 @@ impl App {
 
     /// The idle question of Q43, shown above the timer until answered.
     fn idle_question(&mut self, ui: &mut egui::Ui) {
-        let Some((since, back)) = self.idle_prompt else {
+        let Some(IdlePrompt { since, back, .. }) = self.idle_prompt else {
             return;
         };
         section(ui, egui::Margin::same(20), |ui| {
@@ -1211,6 +1266,7 @@ impl eframe::App for App {
         {
             self.message = message;
         }
+        self.take_updates();
         self.sync_when_due(ctx, now());
         ctx.request_repaint_after(Duration::from_secs(SYNC_EVERY as u64));
         if self.config.token.is_some() {
@@ -1334,14 +1390,16 @@ fn local(e: rusqlite::Error) -> ApiError {
 
 /// A Unix second as the local `HH:MM` the user sees on their clock.
 fn local_time(seconds: i64) -> String {
-    // shortcut: no timezone crate; `date` turns the second into local time, fine for a prompt shown at a human pace.
-    std::process::Command::new("date")
-        .args(["-d", &format!("@{seconds}"), "+%H:%M"])
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|text| text.trim().to_string())
-        .unwrap_or_else(|| clock(seconds % 86_400)[..5].to_string())
+    // The bundled SQLite knows the system timezone on every system, the same way the store finds local midnight.
+    rusqlite::Connection::open_in_memory()
+        .and_then(|db| {
+            db.query_row(
+                "SELECT strftime('%H:%M', ?1, 'unixepoch', 'localtime')",
+                [seconds],
+                |row| row.get(0),
+            )
+        })
+        .unwrap_or_else(|_| clock(seconds % 86_400)[..5].to_string())
 }
 
 /// A padded block of the left column with a 1 px line under it.
@@ -1540,9 +1598,7 @@ fn main() -> eframe::Result {
                                 "You were idle {} min. Open hivetime to keep or drop it.",
                                 away / 60
                             );
-                            let _ = std::process::Command::new("notify-send")
-                                .args(["hivetime", &text])
-                                .spawn();
+                            notify::show(&text);
                         }
                     }
                 }
@@ -1571,6 +1627,8 @@ fn main() -> eframe::Result {
                 }
             });
             app.worker_messages = Some(messages);
+            let ctx = cc.egui_ctx.clone();
+            app.update_events = Some(update::watch(move || ctx.request_repaint()));
             Ok(Box::new(app))
         }),
     )
@@ -2026,6 +2084,26 @@ mod tests {
     }
 
     #[test]
+    fn local_time_of_local_midnight_is_midnight_on_every_system() {
+        let app = app("local-midnight", None);
+        let midnight = stored(&app).local_midnight(1_796_727_600).unwrap();
+        assert_eq!(local_time(midnight), "00:00");
+        assert_eq!(local_time(midnight + 9 * 3_600 + 5 * 60 + 59), "09:05");
+    }
+
+    #[test]
+    fn a_newer_release_from_the_update_check_shows_in_the_app() {
+        let mut app = app("update-notice", None);
+        let (sender, receiver) = mpsc::channel();
+        app.update_events = Some(receiver);
+        assert_eq!(app.update_available, None);
+        sender.send("0.2.0".to_string()).unwrap();
+        sender.send("0.3.0".to_string()).unwrap();
+        app.take_updates();
+        assert_eq!(app.update_available.as_deref(), Some("0.3.0"));
+    }
+
+    #[test]
     fn new_app_loads_the_stored_config() {
         let app = app("loads", Some("tok-123"));
         assert_eq!(app.config.token.as_deref(), Some("tok-123"));
@@ -2244,7 +2322,14 @@ mod tests {
         let mut app = watched("long-idle");
         app.on_idle(IdleEvent::Idle(1_100));
         app.on_idle(IdleEvent::Resumed(1_400));
-        assert_eq!(app.idle_prompt, Some((1_100, 1_400)));
+        assert_eq!(
+            app.idle_prompt,
+            Some(IdlePrompt {
+                entry_started_at: 1_000,
+                since: 1_100,
+                back: 1_400
+            })
+        );
     }
 
     #[test]
@@ -2336,6 +2421,93 @@ mod tests {
             .map(|b| b.active_seconds)
             .collect();
         assert_eq!(seconds, [100]);
+    }
+
+    /// Active seconds per block of every waiting entry, oldest entry first.
+    fn activity_of_all(app: &App) -> Vec<Vec<i64>> {
+        let entries = stored(app).unsynced().unwrap();
+        entries
+            .into_iter()
+            .map(|entry| {
+                let blocks = entry.activity.unwrap().into_iter();
+                blocks.map(|block| block.active_seconds).collect()
+            })
+            .collect()
+    }
+
+    /// An app started on task 11 at `start` with the idle question open about seconds 100 to 400 after it.
+    fn asked(name: &str, start: i64) -> App {
+        let mut app = app(name, Some("tok-123"));
+        app.enable_activity(start);
+        app.task = Some(11);
+        app.start_timer(start);
+        app.on_idle(IdleEvent::Idle(start + 100));
+        app.on_idle(IdleEvent::Resumed(start + 400));
+        assert!(app.idle_prompt.is_some());
+        app
+    }
+
+    #[test]
+    fn stopping_with_the_question_open_keeps_the_idle_time() {
+        let mut app = asked("asked-stop", 1_000);
+        app.stop_timer(1_500);
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(stored(&app).entries().unwrap()[0].stopped_at, Some(1_500));
+        // 1000 to 1100 in the 600 block, 1400 to 1500 in the 1200 block.
+        assert_eq!(activity_of_all(&app), [[100, 100]]);
+    }
+
+    #[test]
+    fn a_late_drop_and_stop_leaves_the_next_entry_alone() {
+        let mut app = asked("asked-switch", 1_000);
+        app.start_task(12, 1_500);
+        assert_eq!(app.idle_prompt, None);
+        app.answer_idle(IdleAnswer::DropAndStop, 5_100);
+        let stops: Vec<_> = stored(&app)
+            .entries()
+            .unwrap()
+            .iter()
+            .map(|entry| (entry.task_id, entry.stopped_at))
+            .collect();
+        assert_eq!(stops, [(11, Some(1_500)), (12, None)]);
+        assert_eq!(app.running.as_ref().map(|r| r.task_id), Some(12));
+        assert_eq!(activity_of_all(&app), [[100, 100]]);
+    }
+
+    #[test]
+    fn a_late_keep_gives_the_next_entry_only_its_own_activity() {
+        let mut app = asked("asked-late-keep", 1_000);
+        app.stop_timer(1_500);
+        app.start_task(12, 1_900);
+        app.answer_idle(IdleAnswer::Keep, 1_950);
+        app.stop_timer(2_000);
+        assert_eq!(activity_of_all(&app), [vec![100, 100], vec![100]]);
+    }
+
+    /// Checks that the entry of `asked` ran on to its stop and has the input from both sides of the break.
+    fn assert_idle_time_kept(app: &App, start: i64) {
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(app.running, None);
+        let stopped = stored(app).entries().unwrap()[0].stopped_at.unwrap();
+        assert!(stopped >= start + 1_800);
+        let active: i64 = activity_of_all(app)[0].iter().sum();
+        assert_eq!(active, 100 + stopped - (start + 400));
+    }
+
+    #[test]
+    fn log_out_with_the_question_open_keeps_the_idle_time() {
+        let start = now() - 1_800;
+        let mut app = asked("asked-log-out", start);
+        app.log_out();
+        assert_idle_time_kept(&app, start);
+    }
+
+    #[test]
+    fn quitting_with_the_question_open_keeps_the_idle_time() {
+        let start = now() - 1_800;
+        let mut app = asked("asked-quit", start);
+        eframe::App::on_exit(&mut app, None);
+        assert_idle_time_kept(&app, start);
     }
 
     #[test]
