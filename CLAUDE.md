@@ -33,9 +33,11 @@ Two programs in one repo, joined only by the HTTP API. The OpenAPI spec the serv
 
 **Desktop** (`desktop/src/`): egui/eframe app (glow), the only part that must stay Rust, with an idle memory budget under 50 MB RssAnon.
 - `main.rs`: the `App` state, all screens and the `eframe::App` loop. Network work runs off the UI thread and comes back as `Reply` messages.
-- `store.rs`: local SQLite (`~/.local/share/hivetime/hivetime.db`). Works offline; a time entry is created with a UUID `client_id`.
+- `store.rs`: local SQLite (`hivetime.db` in the `dirs` data dir, `~/.local/share/hivetime` on Linux). Works offline; a time entry is created with a UUID `client_id`.
 - `api.rs`: ureq client. Sync uploads stopped entries by `client_id`, and the server keeps one per id, so a retry never duplicates.
-- `activity.rs`: idle detection and activity % from Hyprland's `ext-idle-notify` signal (Wayland, Linux only). Counts only, never key contents.
+- `activity.rs`: idle detection and activity %: Hyprland's `ext-idle-notify` signal on Linux, `GetLastInputInfo` (Windows) and `CGEventSourceSecondsSinceLastEventType` (macOS) polled each second through `Poller` (Q168). Counts only, never key contents.
+- `screenshot.rs`: one capture per 10-minute block, all monitors: `grim` on Linux, `screencapture` on macOS, GDI on Windows; `notify.rs` shows the notice (`notify-send`, `osascript`, WinRT toast).
+- Runs on Windows, macOS and Linux (Q167). Platform code sits behind `#[cfg(target_os = ...)]` in a `platform` module; CI (`.github/workflows/desktop.yml`) runs fmt, clippy and tests on all three.
 - `theme.rs`: `egui::Visuals` from the tokens in `docs/DESIGN.md`. Colors and fonts must match the web dashboard.
 - `config.rs`: server URL and token in `~/.config/hivetime/config.json`.
 

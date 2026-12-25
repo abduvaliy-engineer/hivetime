@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use ureq::http::Uri;
 
 /// What the app remembers between runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,10 +31,20 @@ impl Default for Config {
 impl Config {
     /// Reads the config, falling back to defaults when the file is missing or unreadable.
     pub fn load(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        Self::saved(path).unwrap_or_default()
+    }
+
+    /// The config in the file, None when it is missing or unreadable.
+    pub fn saved(path: &Path) -> Option<Self> {
+        let text = fs::read_to_string(path).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// The server address in the one form entries and projects are kept under (Q183).
+    pub fn server(&self) -> String {
+        // A hand-written address the app cannot use still needs a stable name.
+        server_address(&self.server_url)
+            .unwrap_or_else(|_| self.server_url.trim().trim_end_matches('/').into())
     }
 
     /// Writes the config so only the current user can read the token.
@@ -56,6 +67,34 @@ impl Config {
         file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
         file.sync_all()?;
         fs::rename(&temp, path)
+    }
+}
+
+/// The typed server address in one form per server, or why it cannot be used (Q177).
+///
+/// Spaces around it, slashes at its end, capitals in the host and the default port are dropped.
+pub fn server_address(typed: &str) -> Result<String, String> {
+    const EXAMPLE: &str = "http://192.168.1.10:8300";
+    let address = typed.trim().trim_end_matches('/');
+    let uri = address.parse::<Uri>().unwrap_or_default();
+    match (uri.scheme_str(), uri.authority()) {
+        // ureq is built without TLS, see Cargo.toml.
+        (Some("https"), _) => Err(format!(
+            "This app cannot use https yet. Enter an http:// address, like {EXAMPLE}"
+        )),
+        // API paths are added to the end, so a query or fragment would swallow them.
+        (Some("http"), Some(authority))
+            if !address.contains(['?', '#']) && !authority.host().is_empty() =>
+        {
+            let authority = authority.as_str();
+            // A user name and password before the host keep their capitals.
+            let (login, host) = authority.split_at(authority.rfind('@').map_or(0, |at| at + 1));
+            let host = host.to_lowercase();
+            let host = host.strip_suffix(":80").unwrap_or(&host);
+            let path = uri.path().trim_end_matches('/');
+            Ok(format!("http://{login}{host}{path}"))
+        }
+        _ => Err(format!("The server address must look like {EXAMPLE}")),
     }
 }
 
@@ -136,6 +175,88 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn a_server_address_loses_spaces_and_trailing_slashes() {
+        for typed in [
+            "http://192.168.1.10:8300",
+            "  http://192.168.1.10:8300 ",
+            "http://192.168.1.10:8300/",
+            " http://192.168.1.10:8300// ",
+        ] {
+            assert_eq!(
+                server_address(typed).as_deref(),
+                Ok("http://192.168.1.10:8300"),
+                "{typed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_server_typed_in_two_ways_is_one_address() {
+        for typed in ["HTTP://Office.LAN/hive", "http://office.lan:80/hive/"] {
+            assert_eq!(
+                server_address(typed).as_deref(),
+                Ok("http://office.lan/hive"),
+                "{typed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_server_of_a_hand_written_config_is_normalized_too() {
+        let mut config = sample();
+        config.server_url = " http://localhost:8300/ ".into();
+        assert_eq!(config.server(), "http://localhost:8300");
+        // Never usable, but its entries still need one name.
+        config.server_url = "https://time.example.com/".into();
+        assert_eq!(config.server(), "https://time.example.com");
+    }
+
+    #[test]
+    fn a_missing_or_corrupt_file_is_not_a_saved_config() {
+        let path = temp_dir("not-saved").join("config.json");
+        let _ = fs::remove_file(&path);
+        assert_eq!(Config::saved(&path), None);
+        fs::write(&path, "{not json").unwrap();
+        assert_eq!(Config::saved(&path), None);
+        sample().save(&path).unwrap();
+        assert_eq!(Config::saved(&path), Some(sample()));
+    }
+
+    #[test]
+    fn a_server_address_may_have_a_host_name_and_a_path() {
+        for typed in ["http://localhost", "http://office.lan/hivetime"] {
+            assert_eq!(server_address(typed).as_deref(), Ok(typed));
+        }
+    }
+
+    #[test]
+    fn an_https_address_is_refused_because_the_app_has_no_tls() {
+        let error = server_address("https://time.example.com").unwrap_err();
+        assert!(error.contains("https"), "{error}");
+        assert!(error.contains("http://"), "{error}");
+    }
+
+    #[test]
+    fn anything_but_an_http_address_is_refused() {
+        for typed in [
+            "",
+            "   ",
+            "192.168.1.10:8300",
+            "localhost",
+            "ftp://192.168.1.10",
+            "http://",
+            "http:///",
+            "http://:8300",
+            "http://my server",
+            "http://192.168.1.10:8300/?a=1",
+            "http://192.168.1.10:8300/#top",
+        ] {
+            let error = server_address(typed).expect_err(typed);
+            assert!(error.contains("http://"), "{typed:?}: {error}");
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@
 - **Project user**: a person who tracks time on a project and sees only their own time.
 - **Everyone**: a project switch; when on, every Member of the organization is a Project user of it.
 - **Running entry**: a time entry that has started and not stopped yet. It cannot be edited until it stops.
+- **Heartbeat**: the last moment the desktop app is known to have been alive during a running entry, saved on the computer about once a minute.
 - **Last seen**: when a person's app last checked in with the server.
 - **Entry timezone**: the timezone of the laptop that tracked a time entry, such as Asia/Seoul. The entry's times are shown and its days are counted in it, for every viewer.
 - **Sync**: upload of entries recorded offline in the desktop app to the server.

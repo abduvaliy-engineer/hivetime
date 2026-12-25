@@ -1,11 +1,15 @@
 //! hivetime desktop app: log in to the server, pick a task and track time on it.
+// A release build on Windows opens no console window beside the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod activity;
 mod api;
 mod config;
+mod notify;
 mod screenshot;
 mod store;
 mod theme;
+mod update;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,6 +31,9 @@ const SYNC_EVERY: i64 = 60;
 /// Seconds between two rounds of the worker, at most.
 const WORK_EVERY: i64 = 15;
 
+/// Seconds between two heartbeats of the running entry (Q178).
+const BEAT_EVERY: i64 = 60;
+
 /// What a background API call sends back to the window.
 enum Reply {
     Login(Result<String, ApiError>),
@@ -38,10 +45,23 @@ enum Reply {
     TaskCompleted(i64, Result<(), ApiError>),
 }
 
+/// The open idle question and the time entry it is about (Q173).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct IdlePrompt {
+    /// Start of the entry the user was idle in, which tells it from any later one.
+    entry_started_at: i64,
+    since: i64,
+    back: i64,
+}
+
 struct App {
     config: Config,
     config_path: PathBuf,
     store: Store,
+    /// Address in the login card's Server field; it becomes the config's at a login (Q177).
+    server: String,
+    /// The Server field is open instead of the link.
+    server_open: bool,
     email: String,
     password: String,
     message: String,
@@ -59,7 +79,7 @@ struct App {
     /// Errors of the worker's screenshots and uploads, to show the user.
     worker_messages: Option<Receiver<String>>,
     /// An idle span of 5 minutes or more waiting for Keep or Drop (Q43).
-    idle_prompt: Option<(i64, i64)>,
+    idle_prompt: Option<IdlePrompt>,
     /// Unix second the active seconds are next written to disk.
     flush_at: i64,
     /// Read by the idle thread, which notifies even while the window is hidden.
@@ -72,17 +92,40 @@ struct App {
     last_synced: Option<i64>,
     /// The Completed tab is open instead of Open.
     show_completed: bool,
+    /// Newer releases found by the update check (Q172).
+    update_events: Option<Receiver<String>>,
+    /// The newest release above this one, shown under "Last synced".
+    update_available: Option<String>,
 }
 
 impl App {
     fn new(config_path: PathBuf, store_path: PathBuf) -> rusqlite::Result<Self> {
         let mut store = Store::open(&store_path)?;
-        let config = Config::load(&config_path);
+        let saved = Config::saved(&config_path);
+        let known = saved.is_some();
+        let config = saved.unwrap_or_default();
         store.set_account(config.account.as_deref());
-        // shortcut: an entry left running by a crash goes on and counts the time the app was down; sleep is covered by the idle prompt.
+        store.set_server(Some(&config.server()));
+        // Without a config file the address is only the default, so the next login adopts them instead (Q183).
+        if known {
+            store.adopt()?;
+        }
         let running = store.running()?;
+        // An entry still running here was left by a crash: ask about the time since the last heartbeat (Q178).
+        let back = now();
+        let idle_prompt = running
+            .as_ref()
+            .zip(store.last_beat()?)
+            .filter(|(_, since)| back - since >= IDLE_LIMIT)
+            .map(|(running, since)| IdlePrompt {
+                entry_started_at: running.started_at,
+                since,
+                back,
+            });
         let timer_on = Arc::new(AtomicBool::new(running.is_some()));
         Ok(Self {
+            server: config.server_url.clone(),
+            server_open: false,
             config,
             config_path,
             email: String::new(),
@@ -99,14 +142,28 @@ impl App {
             meter: None,
             idle_events: None,
             worker_messages: None,
-            idle_prompt: None,
+            idle_prompt,
             flush_at: 0,
             timer_on,
             search: String::new(),
             new_task: String::new(),
             last_synced: None,
             show_completed: false,
+            update_events: None,
+            update_available: None,
         })
+    }
+
+    /// Takes the newest release the update check has found, if any.
+    fn take_updates(&mut self) {
+        if let Some(version) = self
+            .update_events
+            .iter()
+            .flat_map(Receiver::try_iter)
+            .last()
+        {
+            self.update_available = Some(version);
+        }
     }
 
     /// Starts measuring input; called once an idle source is listening.
@@ -125,6 +182,10 @@ impl App {
         let Some(meter) = self.meter.as_mut() else {
             return;
         };
+        // Saved first: an entry cut at an older heartbeat would lose the seconds written below.
+        if let Err(e) = self.store.beat(now) {
+            self.message = format!("Could not save the time entry: {e}");
+        }
         for (from, to) in meter.take(now) {
             for (block, seconds) in activity::split(from, to) {
                 if let Err(e) = self.store.add_active(block, seconds) {
@@ -151,7 +212,11 @@ impl App {
                     if back - since >= IDLE_LIMIT {
                         // Input before the break belongs to the running entry whatever the answer.
                         self.flush_activity(back);
-                        self.idle_prompt = Some((since, back));
+                        self.idle_prompt = Some(IdlePrompt {
+                            entry_started_at: started,
+                            since,
+                            back,
+                        });
                     }
                 }
             }
@@ -160,17 +225,22 @@ impl App {
 
     /// Keeps or drops the idle span the user was asked about.
     fn answer_idle(&mut self, answer: IdleAnswer, now: i64) {
-        let Some((since, back)) = self.idle_prompt.take() else {
+        let Some(prompt) = self.idle_prompt.take() else {
             return;
         };
-        let task = self.running.as_ref().map(|running| running.task_id);
-        let result = match (answer, task) {
-            (IdleAnswer::Keep, _) | (_, None) => Ok(()),
-            (IdleAnswer::DropAndContinue, Some(task)) => self.store.stop(since).and_then(|()| {
-                self.running = Some(self.store.start(task, back)?);
-                Ok(())
+        let IdlePrompt { since, back, .. } = prompt;
+        let still_running = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.started_at == prompt.entry_started_at);
+        let result = match (answer, still_running) {
+            (IdleAnswer::Keep, _) | (_, false) => Ok(()),
+            (IdleAnswer::DropAndContinue, true) => self.store.split(since, back).and_then(|next| {
+                self.running = next;
+                // The answer may come long after `back`, and the app was alive all that time.
+                self.store.beat(now)
             }),
-            (IdleAnswer::DropAndStop, Some(_)) => self.store.stop(since).map(|()| {
+            (IdleAnswer::DropAndStop, true) => self.store.stop(since).map(|()| {
                 self.running = None;
                 // Input since the break belongs to no entry now.
                 if let Some(meter) = self.meter.as_mut() {
@@ -190,6 +260,8 @@ impl App {
         let Some(task_id) = self.task else {
             return;
         };
+        // The question ends with its entry, and unanswered means keep (Q173).
+        self.answer_idle(IdleAnswer::Keep, now);
         // Input so far belongs to the entry that was running, if any.
         self.flush_activity(now);
         match self.store.start(task_id, now) {
@@ -202,6 +274,8 @@ impl App {
 
     /// Stops the running time entry.
     fn stop_timer(&mut self, now: i64) {
+        // The question ends with its entry, and unanswered means keep (Q173).
+        self.answer_idle(IdleAnswer::Keep, now);
         self.flush_activity(now);
         self.timer_on.store(false, Ordering::Relaxed);
         match self.store.stop(now) {
@@ -236,7 +310,7 @@ impl App {
         let Some(project_id) = self.project.filter(|_| !name.is_empty()) else {
             return;
         };
-        self.new_task.clear();
+        self.message.clear();
         self.request_as_user(ctx, move |url, token| {
             Reply::TaskCreated(project_id, api::create_task(url, token, project_id, &name))
         });
@@ -277,7 +351,17 @@ impl App {
 
     fn log_in(&mut self, ctx: &egui::Context) {
         self.message.clear();
-        let url = self.config.server_url.clone();
+        let url = match config::server_address(&self.server) {
+            Ok(url) => url,
+            Err(e) => {
+                self.message = e;
+                self.server_open = true;
+                return;
+            }
+        };
+        self.server = url.clone();
+        // Only a login that works writes it to the config file.
+        self.config.server_url = url.clone();
         let email = self.email.clone();
         let password = std::mem::take(&mut self.password);
         self.request(ctx, move || {
@@ -301,6 +385,22 @@ impl App {
             return;
         };
         self.request(ctx, move || call(&url, &token));
+    }
+
+    /// Keeps what belongs to another server apart from the one just logged in to (Q183).
+    fn enter_server(&mut self) {
+        self.store.set_server(Some(&self.config.server()));
+        let elsewhere = self
+            .store
+            .adopt()
+            .and_then(|()| self.store.runs_elsewhere());
+        match elsewhere {
+            // Its task does not exist here, so the entry ends and waits for its own server.
+            Ok(true) => self.stop_timer(now()),
+            Ok(false) => {}
+            Err(e) => self.message = format!("Could not use the local database: {e}"),
+        }
+        self.projects = self.store.projects().unwrap_or_default();
     }
 
     fn log_out(&mut self) {
@@ -332,6 +432,8 @@ impl App {
         match reply {
             Reply::Login(Ok(token)) => {
                 self.config.token = Some(token);
+                // Before the save, which is what lets the worker upload.
+                self.enter_server();
                 self.save();
                 self.sync_at = 0;
                 self.sync_when_due(ctx, now());
@@ -359,6 +461,10 @@ impl App {
             }
             Reply::TaskCreated(project_id, Ok(task)) => {
                 let task_id = task.id;
+                // Another name may have been typed while this one was on its way.
+                if self.new_task.trim() == task.name {
+                    self.new_task.clear();
+                }
                 if let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) {
                     project.tasks.push(task);
                 }
@@ -396,7 +502,7 @@ impl App {
         }
     }
 
-    /// The login card: logo, email, password and one Log in button; the server URL stays in the config file.
+    /// The login card: logo, email, password and one Log in button and the server link.
     fn login_form(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let busy = self.pending.is_some();
         // Loaded outside memory_mut: load_texture takes the same context lock and would deadlock.
@@ -455,7 +561,27 @@ impl App {
                     filled_button(label, 44.0).min_size(egui::vec2(ui.available_width(), 44.0));
                 // A button's text follows the layout's alignment; centred here.
                 let clicked = ui.vertical_centered(|ui| ui.add(button).clicked()).inner;
-                if clicked || enter {
+                let mut opened = false;
+                if !self.server_open {
+                    let text = egui::RichText::new(format!("Server: {}", self.server))
+                        .size(12.0)
+                        .color(theme::MUTED);
+                    let link = egui::Button::new(text).frame(false).truncate();
+                    opened = ui.vertical_centered(|ui| ui.add(link).clicked()).inner;
+                    self.server_open = opened;
+                }
+                let mut server_enter = false;
+                if self.server_open {
+                    ui.add_space(8.0);
+                    let hint = "http://192.168.1.10:8300";
+                    let server = field(ui, "Server", &mut self.server, hint, false);
+                    if opened {
+                        server.request_focus();
+                    }
+                    server_enter = server.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                }
+                if clicked || enter || server_enter {
                     self.log_in(ctx);
                 }
             });
@@ -574,6 +700,24 @@ impl App {
                 ui.spinner();
             }
         });
+        for (server, count) in self.store.waiting_elsewhere().unwrap_or_default() {
+            ui.add_space(6.0);
+            let text = egui::RichText::new(waiting_notice(&server, count))
+                .size(12.0)
+                .color(theme::WARN);
+            ui.add(egui::Label::new(text).wrap());
+        }
+        if let Some(version) = &self.update_available {
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(update::notice(version))
+                        .size(12.0)
+                        .color(theme::PRIMARY),
+                )
+                .wrap(),
+            );
+        }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let (email, role) = match &self.user {
@@ -611,7 +755,7 @@ impl App {
 
     /// The idle question of Q43, shown above the timer until answered.
     fn idle_question(&mut self, ui: &mut egui::Ui) {
-        let Some((since, back)) = self.idle_prompt else {
+        let Some(IdlePrompt { since, back, .. }) = self.idle_prompt else {
             return;
         };
         section(ui, egui::Margin::same(20), |ui| {
@@ -1211,6 +1355,7 @@ impl eframe::App for App {
         {
             self.message = message;
         }
+        self.take_updates();
         self.sync_when_due(ctx, now());
         ctx.request_repaint_after(Duration::from_secs(SYNC_EVERY as u64));
         if self.config.token.is_some() {
@@ -1242,6 +1387,8 @@ struct Worker {
     store: Store,
     /// The block the next screenshot is planned for and its moment (Q102).
     next_shot: Option<(i64, i64)>,
+    /// Unix second the next heartbeat is due at.
+    beat_at: i64,
 }
 
 impl Worker {
@@ -1250,7 +1397,17 @@ impl Worker {
             config_path,
             store: Store::open(store_path)?,
             next_shot: None,
+            beat_at: 0,
         })
+    }
+
+    /// Saves a heartbeat when one is due, so a crash is noticed at the next start (Q178).
+    fn beat(&mut self, now: i64) -> Result<(), ApiError> {
+        if now >= self.beat_at {
+            self.store.beat(now).map_err(local)?;
+            self.beat_at = now + BEAT_EVERY;
+        }
+        Ok(())
     }
 
     /// Whether a screenshot is due: once per 10-minute block, at a random moment of its tracked part (Q102).
@@ -1282,6 +1439,8 @@ impl Worker {
         let Some(jpeg) = self.shot_due(now).then(capture).flatten() else {
             return Ok(false);
         };
+        // An entry cut at an older heartbeat would leave this screenshot outside, and the server refuses it.
+        self.store.beat(now).map_err(local)?;
         self.store.add_screenshot(now, &jpeg).map_err(local)
     }
 
@@ -1289,14 +1448,15 @@ impl Worker {
     fn upload(&mut self) -> Result<(), ApiError> {
         // Read every round: the window logs in and out.
         let config = Config::load(&self.config_path);
-        let Some(token) = config.token else {
+        let Some(token) = config.token.as_deref() else {
             return Ok(());
         };
         let url = &config.server_url;
         self.store.set_account(config.account.as_deref());
+        self.store.set_server(Some(&config.server()));
         let mut refused = false;
         for entry in self.store.unsynced().map_err(local)? {
-            if api::upload_entry(url, &token, &entry)? {
+            if api::upload_entry(url, token, &entry)? {
                 self.store.mark_synced(&entry.client_id).map_err(local)?;
             } else {
                 // The entry is not lost: it is offered to the server again at every round.
@@ -1305,7 +1465,7 @@ impl Worker {
         }
         for shot in self.store.unsynced_screenshots().map_err(local)? {
             // A refused screenshot goes too: its entry was deleted or cut, so the server will never take it.
-            api::upload_screenshot(url, &token, &shot)?;
+            api::upload_screenshot(url, token, &shot)?;
             self.store
                 .forget_screenshot(&shot.client_id)
                 .map_err(local)?;
@@ -1327,6 +1487,15 @@ impl Worker {
     }
 }
 
+/// Says that time tracked on another server is still on this computer (Q183).
+fn waiting_notice(server: &str, count: i64) -> String {
+    if count == 1 {
+        format!("1 time entry waits for {server}. Log in there to upload it.")
+    } else {
+        format!("{count} time entries wait for {server}. Log in there to upload them.")
+    }
+}
+
 /// A local database error, as text for the user.
 fn local(e: rusqlite::Error) -> ApiError {
     ApiError::Other(format!("Could not use the local database: {e}"))
@@ -1334,14 +1503,16 @@ fn local(e: rusqlite::Error) -> ApiError {
 
 /// A Unix second as the local `HH:MM` the user sees on their clock.
 fn local_time(seconds: i64) -> String {
-    // shortcut: no timezone crate; `date` turns the second into local time, fine for a prompt shown at a human pace.
-    std::process::Command::new("date")
-        .args(["-d", &format!("@{seconds}"), "+%H:%M"])
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|text| text.trim().to_string())
-        .unwrap_or_else(|| clock(seconds % 86_400)[..5].to_string())
+    // The bundled SQLite knows the system timezone on every system, the same way the store finds local midnight.
+    rusqlite::Connection::open_in_memory()
+        .and_then(|db| {
+            db.query_row(
+                "SELECT strftime('%H:%M', ?1, 'unixepoch', 'localtime')",
+                [seconds],
+                |row| row.get(0),
+            )
+        })
+        .unwrap_or_else(|_| clock(seconds % 86_400)[..5].to_string())
 }
 
 /// A padded block of the left column with a 1 px line under it.
@@ -1540,9 +1711,7 @@ fn main() -> eframe::Result {
                                 "You were idle {} min. Open hivetime to keep or drop it.",
                                 away / 60
                             );
-                            let _ = std::process::Command::new("notify-send")
-                                .args(["hivetime", &text])
-                                .spawn();
+                            notify::show(&text);
                         }
                     }
                 }
@@ -1556,11 +1725,12 @@ fn main() -> eframe::Result {
             let ctx = cc.egui_ctx.clone();
             thread::spawn(move || {
                 loop {
+                    let beat = worker.beat(now());
                     let shot = worker.shoot(now(), screenshot::capture);
                     if shot == Ok(true) {
                         screenshot::notify();
                     }
-                    for result in [shot.map(|_| ()), worker.upload()] {
+                    for result in [beat, shot.map(|_| ()), worker.upload()] {
                         // A rejected token is left to the window's own check: acting here could log out a newer login.
                         if let Err(ApiError::Other(e)) = result {
                             let _ = sender.send(e);
@@ -1571,6 +1741,8 @@ fn main() -> eframe::Result {
                 }
             });
             app.worker_messages = Some(messages);
+            let ctx = cc.egui_ctx.clone();
+            app.update_events = Some(update::watch(move || ctx.request_repaint()));
             Ok(Box::new(app))
         }),
     )
@@ -1609,7 +1781,9 @@ mod tests {
 
     /// What the app has written to disk.
     fn stored(app: &App) -> Store {
-        Store::open(&db_path(app)).unwrap()
+        let mut store = Store::open(&db_path(app)).unwrap();
+        store.set_server(Some(&app.config.server()));
+        store
     }
 
     /// The app started again on the same files, without a clean exit before.
@@ -1872,11 +2046,24 @@ mod tests {
         Worker::new(app.config_path.clone(), &db_path(app)).unwrap()
     }
 
-    /// Points the app at a server answering every request with `status`; hands back the requests it got.
+    /// Puts a server answering every request with `status` in place of the app's; hands back the requests it got.
     fn serving(app: &mut App, status: &'static str) -> Arc<Mutex<Vec<String>>> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        app.config.server_url = format!("http://{}", listener.local_addr().unwrap());
+        let (url, seen) = listening(status);
+        // Stands in for the server the entries were tracked on, so they move along.
+        rusqlite::Connection::open(db_path(app))
+            .unwrap()
+            .execute("UPDATE time_entries SET server = ?1", [&url])
+            .unwrap();
+        app.store.set_server(Some(&url));
+        app.config.server_url = url;
         app.save();
+        seen
+    }
+
+    /// The address of a server answering every request with `status`, and the requests it got.
+    fn listening(status: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         thread::spawn(move || {
@@ -1907,7 +2094,195 @@ mod tests {
                 reader.into_inner().write_all(answer.as_bytes()).unwrap();
             }
         });
+        (url, seen)
+    }
+
+    /// Logs in as the same user at the server typed into the login card.
+    fn log_in_at(app: &mut App, typed: &str) {
+        let ctx = egui::Context::default();
+        app.server = typed.into();
+        app.log_in(&ctx);
+        assert!(app.pending.is_some(), "{}", app.message);
+        app.handle(&ctx, Reply::Login(Ok("tok-123".into())));
+        app.handle(&ctx, Reply::Me(Ok(user())));
+        app.pending = None;
+    }
+
+    /// The entries and screenshots among the requests a server got.
+    fn uploads(seen: &Mutex<Vec<String>>) -> Vec<String> {
+        let mut seen = seen.lock().unwrap().clone();
+        seen.retain(|line| line.ends_with("/time-entries") || line.ends_with("/screenshots"));
         seen
+    }
+
+    #[test]
+    fn entries_go_up_only_to_the_server_they_were_tracked_on() {
+        let (a, seen_a) = listening("201 Created");
+        let (b, seen_b) = listening("201 Created");
+        let mut app = app("two-servers", None);
+        log_in_at(&mut app, &a);
+        app.start_task(11, 1_000);
+        app.stop_timer(1_060);
+        app.log_out();
+        log_in_at(&mut app, &b);
+        assert_eq!(worker(&app).upload(), Ok(()));
+        assert_eq!(uploads(&seen_b), Vec::<String>::new());
+        assert_eq!(app.store.waiting_elsewhere().unwrap(), [(a.clone(), 1)]);
+        app.log_out();
+        // The slash and spaces do not make it another server.
+        log_in_at(&mut app, &format!(" {a}/ "));
+        assert_eq!(app.store.waiting_elsewhere().unwrap(), vec![]);
+        assert_eq!(worker(&app).upload(), Ok(()));
+        assert_eq!(uploads(&seen_a), ["POST /api/time-entries"]);
+    }
+
+    #[test]
+    fn a_screenshot_goes_up_only_to_the_server_of_its_entry() {
+        let (a, seen_a) = listening("201 Created");
+        let (b, seen_b) = listening("201 Created");
+        let mut app = app("two-servers-shot", None);
+        log_in_at(&mut app, &a);
+        app.start_task(11, 1_000);
+        shot_seconds(&mut worker(&app), 1_000, 1_200, Some(b"fake-jpeg"));
+        app.stop_timer(1_200);
+        // The entry made it to the server, its screenshot not yet.
+        let entry = app.store.unsynced().unwrap().remove(0).client_id;
+        app.store.mark_synced(&entry).unwrap();
+        app.log_out();
+        log_in_at(&mut app, &b);
+        assert_eq!(worker(&app).upload(), Ok(()));
+        assert_eq!(uploads(&seen_b), Vec::<String>::new());
+        assert_eq!(app.store.waiting_elsewhere().unwrap(), [(a.clone(), 1)]);
+        let files = || fs::read_dir(db_path(&app).with_file_name("screenshots")).unwrap();
+        assert_eq!(files().count(), 1);
+        app.log_out();
+        log_in_at(&mut app, &a);
+        assert_eq!(worker(&app).upload(), Ok(()));
+        assert_eq!(uploads(&seen_a), ["POST /api/screenshots"]);
+    }
+
+    /// The app started again after its config file was changed by `edit`, or lost when that gives None.
+    fn reconfigured(app: App, edit: impl FnOnce(Config) -> Option<Config>) -> App {
+        match edit(app.config.clone()) {
+            Some(config) => config.save(&app.config_path).unwrap(),
+            None => fs::remove_file(&app.config_path).unwrap(),
+        }
+        restarted(app)
+    }
+
+    fn at_server(url: &'static str) -> impl FnOnce(Config) -> Option<Config> {
+        move |config| {
+            Some(Config {
+                server_url: url.into(),
+                ..config
+            })
+        }
+    }
+
+    /// Makes the database look like one from before entries had a server.
+    fn forget_servers(app: &App) {
+        rusqlite::Connection::open(db_path(app))
+            .unwrap()
+            .execute_batch(
+                "UPDATE time_entries SET server = NULL; UPDATE projects_cache SET server = NULL;",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_trailing_slash_in_the_config_file_is_the_same_server() {
+        let app = tracked("config-slash", &[1_000]);
+        let app = reconfigured(app, at_server("http://127.0.0.1:9/"));
+        assert_eq!(app.store.unsynced().unwrap().len(), 1);
+        assert_eq!(app.store.waiting_elsewhere().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn older_entries_belong_to_the_server_in_the_config() {
+        let app = tracked("adopt-config", &[1_000]);
+        forget_servers(&app);
+        let mut app = restarted(app);
+        app.log_out();
+        log_in_at(&mut app, "http://localhost:9");
+        assert_eq!(app.store.unsynced().unwrap(), vec![]);
+        let waiting = [("http://127.0.0.1:9".to_string(), 1)];
+        assert_eq!(app.store.waiting_elsewhere().unwrap(), waiting);
+    }
+
+    #[test]
+    fn older_entries_without_a_config_belong_to_the_next_login() {
+        let app = tracked("adopt-login", &[1_000]);
+        forget_servers(&app);
+        // The built-in default address is only a guess, so it does not claim them.
+        let mut app = reconfigured(app, |_| None);
+        log_in_at(&mut app, "http://localhost:9");
+        assert_eq!(app.store.unsynced().unwrap().len(), 1);
+        app.log_out();
+        log_in_at(&mut app, "http://127.0.0.1:9");
+        assert_eq!(app.store.unsynced().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn projects_of_another_server_are_not_offered() {
+        let app = pulled(app("projects-elsewhere", Some("tok-123")));
+        let app = reconfigured(app, at_server("http://localhost:9"));
+        assert_eq!(app.projects, vec![]);
+        assert_eq!(app.task, None);
+    }
+
+    #[test]
+    fn projects_of_another_server_leave_the_window_at_a_login() {
+        let app = pulled(app("projects-login", Some("tok-123")));
+        let mut app = reconfigured(app, |config| {
+            Some(Config {
+                token: None,
+                ..config
+            })
+        });
+        assert_eq!(app.projects, projects());
+        log_in_at(&mut app, "http://localhost:9");
+        assert_eq!(app.projects, vec![]);
+    }
+
+    #[test]
+    fn a_login_at_another_server_stops_the_running_entry() {
+        let mut app = reconfigured(tracking("running-elsewhere"), |_| None);
+        assert!(app.running.is_some());
+        log_in_at(&mut app, "http://localhost:9");
+        assert_eq!(app.running, None);
+        assert!(!app.timer_on.load(Ordering::Relaxed));
+        let waiting = [("http://127.0.0.1:9".to_string(), 1)];
+        assert_eq!(app.store.waiting_elsewhere().unwrap(), waiting);
+    }
+
+    #[test]
+    fn a_login_at_the_same_server_leaves_the_running_entry() {
+        let mut app = reconfigured(tracking("running-same"), |_| None);
+        log_in_at(&mut app, "http://127.0.0.1:9/");
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(1_000));
+    }
+
+    #[test]
+    fn the_footer_says_which_server_entries_wait_for() {
+        let app = tracked("waiting-footer", &[1_000, 2_000]);
+        let mut app = reconfigured(app, at_server("http://localhost:9"));
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.account_footer(ui));
+        });
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let notice = "2 time entries wait for http://127.0.0.1:9. Log in there to upload them.";
+        assert!(nodes.iter().any(|(_, node)| node.value() == Some(notice)));
+    }
+
+    #[test]
+    fn one_waiting_entry_is_not_called_entries() {
+        assert_eq!(
+            waiting_notice("http://a:8300", 1),
+            "1 time entry waits for http://a:8300. Log in there to upload it."
+        );
     }
 
     #[test]
@@ -2023,6 +2398,26 @@ mod tests {
     #[test]
     fn clock_stays_at_zero_when_the_system_clock_was_set_back() {
         assert_eq!(clock(-5), "00:00:00");
+    }
+
+    #[test]
+    fn local_time_of_local_midnight_is_midnight_on_every_system() {
+        let app = app("local-midnight", None);
+        let midnight = stored(&app).local_midnight(1_796_727_600).unwrap();
+        assert_eq!(local_time(midnight), "00:00");
+        assert_eq!(local_time(midnight + 9 * 3_600 + 5 * 60 + 59), "09:05");
+    }
+
+    #[test]
+    fn a_newer_release_from_the_update_check_shows_in_the_app() {
+        let mut app = app("update-notice", None);
+        let (sender, receiver) = mpsc::channel();
+        app.update_events = Some(receiver);
+        assert_eq!(app.update_available, None);
+        sender.send("0.2.0".to_string()).unwrap();
+        sender.send("0.3.0".to_string()).unwrap();
+        app.take_updates();
+        assert_eq!(app.update_available.as_deref(), Some("0.3.0"));
     }
 
     #[test]
@@ -2244,7 +2639,14 @@ mod tests {
         let mut app = watched("long-idle");
         app.on_idle(IdleEvent::Idle(1_100));
         app.on_idle(IdleEvent::Resumed(1_400));
-        assert_eq!(app.idle_prompt, Some((1_100, 1_400)));
+        assert_eq!(
+            app.idle_prompt,
+            Some(IdlePrompt {
+                entry_started_at: 1_000,
+                since: 1_100,
+                back: 1_400
+            })
+        );
     }
 
     #[test]
@@ -2338,6 +2740,181 @@ mod tests {
         assert_eq!(seconds, [100]);
     }
 
+    /// Active seconds per block of every waiting entry, oldest entry first.
+    fn activity_of_all(app: &App) -> Vec<Vec<i64>> {
+        let entries = stored(app).unsynced().unwrap();
+        entries
+            .into_iter()
+            .map(|entry| {
+                let blocks = entry.activity.unwrap().into_iter();
+                blocks.map(|block| block.active_seconds).collect()
+            })
+            .collect()
+    }
+
+    /// An app started on task 11 at `start` with the idle question open about seconds 100 to 400 after it.
+    fn asked(name: &str, start: i64) -> App {
+        let mut app = app(name, Some("tok-123"));
+        app.enable_activity(start);
+        app.task = Some(11);
+        app.start_timer(start);
+        app.on_idle(IdleEvent::Idle(start + 100));
+        app.on_idle(IdleEvent::Resumed(start + 400));
+        assert!(app.idle_prompt.is_some());
+        app
+    }
+
+    #[test]
+    fn stopping_with_the_question_open_keeps_the_idle_time() {
+        let mut app = asked("asked-stop", 1_000);
+        app.stop_timer(1_500);
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(stored(&app).entries().unwrap()[0].stopped_at, Some(1_500));
+        // 1000 to 1100 in the 600 block, 1400 to 1500 in the 1200 block.
+        assert_eq!(activity_of_all(&app), [[100, 100]]);
+    }
+
+    #[test]
+    fn a_late_drop_and_stop_leaves_the_next_entry_alone() {
+        let mut app = asked("asked-switch", 1_000);
+        app.start_task(12, 1_500);
+        assert_eq!(app.idle_prompt, None);
+        app.answer_idle(IdleAnswer::DropAndStop, 5_100);
+        let stops: Vec<_> = stored(&app)
+            .entries()
+            .unwrap()
+            .iter()
+            .map(|entry| (entry.task_id, entry.stopped_at))
+            .collect();
+        assert_eq!(stops, [(11, Some(1_500)), (12, None)]);
+        assert_eq!(app.running.as_ref().map(|r| r.task_id), Some(12));
+        assert_eq!(activity_of_all(&app), [[100, 100]]);
+    }
+
+    #[test]
+    fn a_late_keep_gives_the_next_entry_only_its_own_activity() {
+        let mut app = asked("asked-late-keep", 1_000);
+        app.stop_timer(1_500);
+        app.start_task(12, 1_900);
+        app.answer_idle(IdleAnswer::Keep, 1_950);
+        app.stop_timer(2_000);
+        assert_eq!(activity_of_all(&app), [vec![100, 100], vec![100]]);
+    }
+
+    /// Checks that the entry of `asked` ran on to its stop and has the input from both sides of the break.
+    fn assert_idle_time_kept(app: &App, start: i64) {
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(app.running, None);
+        let stopped = stored(app).entries().unwrap()[0].stopped_at.unwrap();
+        assert!(stopped >= start + 1_800);
+        let active: i64 = activity_of_all(app)[0].iter().sum();
+        assert_eq!(active, 100 + stopped - (start + 400));
+    }
+
+    #[test]
+    fn log_out_with_the_question_open_keeps_the_idle_time() {
+        let start = now() - 1_800;
+        let mut app = asked("asked-log-out", start);
+        app.log_out();
+        assert_idle_time_kept(&app, start);
+    }
+
+    #[test]
+    fn quitting_with_the_question_open_keeps_the_idle_time() {
+        let start = now() - 1_800;
+        let mut app = asked("asked-quit", start);
+        eframe::App::on_exit(&mut app, None);
+        assert_idle_time_kept(&app, start);
+    }
+
+    /// An app that died 2 hours after its timer started at `start`, with input in its first 700 seconds, started again.
+    fn after_a_crash(name: &str, start: i64) -> App {
+        let mut app = app(name, Some("tok-123"));
+        app.enable_activity(start);
+        app.task = Some(11);
+        app.start_timer(start);
+        app.flush_activity(start + 700);
+        let mut app = restarted(app);
+        app.enable_activity(now());
+        app
+    }
+
+    #[test]
+    fn a_crash_asks_about_the_time_the_app_was_down() {
+        let start = now() - 7_200;
+        let app = after_a_crash("gap-asks", start);
+        let prompt = app.idle_prompt.expect("no question after a crash");
+        assert_eq!(prompt.entry_started_at, start);
+        assert_eq!(prompt.since, start + 700);
+        assert!((0..60).contains(&(prompt.back - start - 7_200)));
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(start));
+    }
+
+    #[test]
+    fn a_quick_restart_after_a_crash_asks_nothing() {
+        let app = tracking("gap-short");
+        app.store.beat(now() - 60).unwrap();
+        let app = restarted(app);
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(1_000));
+    }
+
+    #[test]
+    fn a_crash_with_no_heartbeat_saved_asks_nothing() {
+        let app = tracking("gap-old-database");
+        rusqlite::Connection::open(db_path(&app))
+            .unwrap()
+            .execute("UPDATE time_entries SET heartbeat_at = NULL", [])
+            .unwrap();
+        let app = restarted(app);
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(app.running.as_ref().map(|r| r.started_at), Some(1_000));
+    }
+
+    #[test]
+    fn a_clean_quit_leaves_nothing_to_ask() {
+        let mut app = tracking("gap-quit");
+        eframe::App::on_exit(&mut app, None);
+        let app = restarted(app);
+        assert_eq!(app.idle_prompt, None);
+        assert_eq!(app.running, None);
+    }
+
+    #[test]
+    fn dropping_the_gap_keeps_the_activity_before_the_crash() {
+        let start = now() - 7_200;
+        let mut app = after_a_crash("gap-drop", start);
+        app.answer_idle(IdleAnswer::DropAndStop, now());
+        assert_eq!(app.running, None);
+        let stopped = stored(&app).entries().unwrap()[0].stopped_at;
+        assert_eq!(stopped, Some(start + 700));
+        assert_eq!(activity_of_all(&app)[0].iter().sum::<i64>(), 700);
+    }
+
+    #[test]
+    fn dropping_the_gap_and_going_on_starts_a_new_entry_at_the_restart() {
+        let start = now() - 7_200;
+        let mut app = after_a_crash("gap-continue", start);
+        let back = app.idle_prompt.unwrap().back;
+        app.answer_idle(IdleAnswer::DropAndContinue, back + 400);
+        let entries = stored(&app).entries().unwrap();
+        assert_eq!(entries[0].stopped_at, Some(start + 700));
+        assert_eq!((entries[1].started_at, entries[1].stopped_at), (back, None));
+        // A crash right after a late answer must not ask about the time before it.
+        assert_eq!(stored(&app).last_beat().unwrap(), Some(back + 400));
+    }
+
+    #[test]
+    fn stopping_with_the_gap_unanswered_keeps_it() {
+        let start = now() - 7_200;
+        let mut app = after_a_crash("gap-unanswered", start);
+        app.stop_timer(start + 7_300);
+        assert_eq!(app.idle_prompt, None);
+        let entries = stored(&app).entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].stopped_at, Some(start + 7_300));
+    }
+
     #[test]
     fn without_an_idle_source_no_activity_is_claimed() {
         let mut app = tracking("activity-none");
@@ -2392,6 +2969,58 @@ mod tests {
         assert_eq!(app.message, "Could not reach the server");
     }
 
+    /// An app that has just sent "Hero" to the server as a new task of project 1.
+    fn adding_a_task(name: &str) -> App {
+        let mut app = pulled(app(name, Some("tok-123")));
+        app.project = Some(1);
+        app.new_task = "Hero ".into();
+        app.create_task(&egui::Context::default());
+        assert!(app.pending.is_some());
+        app
+    }
+
+    #[test]
+    fn a_task_name_stays_when_creating_the_task_fails() {
+        let mut app = adding_a_task("task-name-kept");
+        app.handle(
+            &egui::Context::default(),
+            Reply::TaskCreated(1, Err(unreachable())),
+        );
+        assert_eq!(app.new_task.trim(), "Hero");
+        assert_eq!(app.message, "Could not reach the server");
+    }
+
+    #[test]
+    fn a_created_task_empties_the_field() {
+        let mut app = adding_a_task("task-name-cleared");
+        app.handle(
+            &egui::Context::default(),
+            Reply::TaskCreated(1, Ok(task_named(13, "Hero"))),
+        );
+        assert_eq!(app.new_task, "");
+    }
+
+    #[test]
+    fn a_name_typed_while_the_last_task_is_created_stays() {
+        let mut app = adding_a_task("task-name-next");
+        app.new_task = "Footer".into();
+        app.handle(
+            &egui::Context::default(),
+            Reply::TaskCreated(1, Ok(task_named(13, "Hero"))),
+        );
+        assert_eq!(app.new_task, "Footer");
+    }
+
+    #[test]
+    fn trying_a_task_again_clears_the_old_error() {
+        let mut app = pulled(app("task-retry", Some("tok-123")));
+        app.project = Some(1);
+        app.new_task = "Hero".into();
+        app.message = "Could not reach the server".into();
+        app.create_task(&egui::Context::default());
+        assert_eq!(app.message, "");
+    }
+
     #[test]
     fn search_filters_projects_by_name_ignoring_case() {
         let mut app = app("search", Some("tok-123"));
@@ -2437,6 +3066,98 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| app.login_form(ctx, ui));
             });
         }
+    }
+
+    /// Draws one frame of the login card; the id and text of everything a screen reader sees on it.
+    fn login_card(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(egui::accesskit::NodeId, String)> {
+        ctx.enable_accesskit();
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.login_form(ctx, ui));
+        });
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        nodes
+            .iter()
+            .filter_map(|(id, node)| Some((*id, node.label().or(node.value())?.to_string())))
+            .collect()
+    }
+
+    #[test]
+    fn the_server_link_shows_the_address_and_opens_the_field() {
+        let mut app = app("server-link", None);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let card = login_card(&mut app, &ctx, vec![]);
+        let link = card
+            .iter()
+            .find(|(_, text)| text == "Server: http://127.0.0.1:9")
+            .expect("no server link on the login card");
+        assert!(!card.iter().any(|(_, text)| text == "Server"));
+        let click = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target: link.0,
+            data: None,
+        };
+        login_card(
+            &mut app,
+            &ctx,
+            vec![egui::Event::AccessKitActionRequest(click)],
+        );
+        assert!(app.server_open);
+        let card = login_card(&mut app, &ctx, vec![]);
+        let texts: Vec<_> = card.iter().map(|(_, text)| text.as_str()).collect();
+        assert!(texts.contains(&"Server"), "{texts:?}");
+        assert!(texts.contains(&"http://127.0.0.1:9"), "{texts:?}");
+        assert!(!texts.contains(&"Server: http://127.0.0.1:9"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_login_goes_to_the_typed_server_and_saves_it() {
+        let ctx = egui::Context::default();
+        let mut app = app("server-typed", None);
+        app.server = " http://localhost:9/ ".into();
+        app.log_in(&ctx);
+        assert!(app.pending.is_some());
+        assert_eq!(app.config.server_url, "http://localhost:9");
+        app.handle(&ctx, Reply::Login(Ok("tok-123".into())));
+        let saved = Config::load(&app.config_path);
+        assert_eq!(saved.server_url, "http://localhost:9");
+        assert_eq!(saved.token.as_deref(), Some("tok-123"));
+    }
+
+    #[test]
+    fn a_failed_login_does_not_save_the_typed_server() {
+        let ctx = egui::Context::default();
+        let mut app = app("server-failed", None);
+        app.server = "http://localhost:9".into();
+        app.log_in(&ctx);
+        app.handle(&ctx, Reply::Login(Err(unreachable())));
+        assert_eq!(app.server, "http://localhost:9");
+        assert_eq!(
+            Config::load(&app.config_path).server_url,
+            "http://127.0.0.1:9"
+        );
+    }
+
+    #[test]
+    fn a_refused_server_address_sends_nothing_and_opens_the_field() {
+        let mut app = app("server-refused", None);
+        app.server = "https://time.example.com".into();
+        app.password = "secret-pass".into();
+        app.log_in(&egui::Context::default());
+        assert!(app.pending.is_none());
+        assert!(app.message.contains("http://"), "{}", app.message);
+        assert!(app.server_open);
+        // Typing the password again for a typo in the address would be a nuisance.
+        assert_eq!(app.password, "secret-pass");
+        assert_eq!(app.config.server_url, "http://127.0.0.1:9");
     }
 
     #[test]
@@ -2610,6 +3331,25 @@ mod tests {
             panic!("expected the screenshot to wait");
         };
         assert!(shot.path.exists());
+    }
+
+    #[test]
+    fn the_worker_saves_a_heartbeat_about_once_a_minute() {
+        let app = tracking("worker-beat");
+        let mut worker = worker(&app);
+        for (second, saved) in [(1_005, 1_005), (1_050, 1_005), (1_065, 1_065)] {
+            assert_eq!(worker.beat(second), Ok(()));
+            assert_eq!(stored(&app).last_beat().unwrap(), Some(saved), "{second}");
+        }
+    }
+
+    #[test]
+    fn a_screenshot_is_never_newer_than_the_heartbeat() {
+        // An entry cut at an older heartbeat would leave it outside, and the server refuses it.
+        let app = tracking("shot-beat");
+        let mut worker = worker(&app);
+        let taken = shot_seconds(&mut worker, 1_000, 1_200, Some(b"fake-jpeg"));
+        assert_eq!(stored(&app).last_beat().unwrap(), Some(taken[0]));
     }
 
     #[test]

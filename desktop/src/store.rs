@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
+use crate::activity::BLOCK;
 use crate::api::{ActivityBlock, Project, Screenshot, TimeEntry};
 
 /// The time entry the timer is running on.
@@ -30,6 +31,8 @@ pub struct Store {
     conn: Connection,
     /// Email of the logged-in account: new entries are stamped with it and only its entries are uploaded.
     account: Option<String>,
+    /// Address of the server in use: task ids mean nothing on another one, so entries and projects keep theirs (Q183).
+    server: Option<String>,
     /// Whether an idle source measures input, so new entries carry activity data.
     tracks_activity: bool,
     /// Where screenshots wait for upload, beside the database.
@@ -115,12 +118,54 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        // An entry already running then has no heartbeat, so its next start has nothing to ask about.
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 4 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE time_entries ADD COLUMN heartbeat_at INTEGER;
+                 PRAGMA user_version = 5;
+                 COMMIT;",
+            )?;
+        }
+        // Rows from before stay without a server until `adopt` names it.
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 5 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE time_entries ADD COLUMN server TEXT;
+                 ALTER TABLE projects_cache ADD COLUMN server TEXT;
+                 PRAGMA user_version = 6;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self {
             conn,
             account: None,
+            server: None,
             tracks_activity: false,
             shots_dir: path.with_file_name("screenshots"),
         })
+    }
+
+    /// Records that the app was alive at `now` on the running entry; nothing when none runs (Q178).
+    pub fn beat(&self, now: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE time_entries SET heartbeat_at = max(coalesce(heartbeat_at, 0), ?1)
+             WHERE stopped_at IS NULL",
+            [now],
+        )?;
+        Ok(())
+    }
+
+    /// When the app was last known to be alive on the running entry; None when nothing was saved.
+    pub fn last_beat(&self) -> rusqlite::Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT heartbeat_at FROM time_entries WHERE stopped_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
     }
 
     /// Marks new entries as measured by an idle source, or not.
@@ -140,14 +185,18 @@ impl Store {
         Ok(())
     }
 
-    /// The activity blocks of an entry, oldest first.
+    /// The activity blocks that overlap a stopped entry, oldest first.
     fn activity(&self, client_id: &str) -> rusqlite::Result<Vec<ActivityBlock>> {
+        // The server refuses the whole entry for one block outside it, so it would never sync.
         self.conn
             .prepare(
-                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', block_start, 'unixepoch'), active_seconds
-                 FROM activity_blocks WHERE client_id = ?1 ORDER BY block_start",
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', b.block_start, 'unixepoch'), b.active_seconds
+                 FROM activity_blocks b JOIN time_entries e ON e.client_id = b.client_id
+                 WHERE b.client_id = ?1
+                   AND b.block_start < e.stopped_at AND b.block_start + ?2 > e.started_at
+                 ORDER BY b.block_start",
             )?
-            .query_map([client_id], |row| {
+            .query_map((client_id, BLOCK), |row| {
                 Ok(ActivityBlock {
                     block_start: row.get(0)?,
                     active_seconds: row.get(1)?,
@@ -159,6 +208,46 @@ impl Store {
     /// Sets the account new entries belong to and whose entries are uploaded.
     pub fn set_account(&mut self, account: Option<&str>) {
         self.account = account.map(Into::into);
+    }
+
+    /// Sets the server new entries belong to and whose entries are uploaded, as `Config::server` writes it.
+    pub fn set_server(&mut self, server: Option<&str>) {
+        self.server = server.map(Into::into);
+    }
+
+    /// Gives the rows from before servers were recorded to the current one (Q183).
+    pub fn adopt(&self) -> rusqlite::Result<()> {
+        for table in ["time_entries", "projects_cache"] {
+            self.conn.execute(
+                &format!("UPDATE {table} SET server = ?1 WHERE server IS NULL"),
+                [&self.server],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Whether the running entry belongs to a server other than the current one.
+    pub fn runs_elsewhere(&self) -> rusqlite::Result<bool> {
+        self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM time_entries WHERE stopped_at IS NULL AND server <> ?1)",
+            [&self.server],
+            |row| row.get(0),
+        )
+    }
+
+    /// Other servers with the number of stopped entries they do not have yet, or not all screenshots of.
+    pub fn waiting_elsewhere(&self) -> rusqlite::Result<Vec<(String, i64)>> {
+        // Of every account, because nobody else would say that this time is still here.
+        self.conn
+            .prepare(
+                "SELECT server, COUNT(*) FROM time_entries e
+                 WHERE stopped_at IS NOT NULL AND server <> ?1
+                   AND (synced = 0
+                        OR EXISTS (SELECT 1 FROM screenshots s WHERE s.entry_client_id = e.client_id))
+                 GROUP BY server ORDER BY server",
+            )?
+            .query_map([&self.server], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
     }
 
     /// Forgets the cached projects, which belong to the account that logged out.
@@ -193,9 +282,10 @@ impl Store {
                 "SELECT task_id, SUM(MIN(COALESCE(stopped_at, ?2), ?2) - MAX(started_at, ?1))
                  FROM time_entries
                  WHERE COALESCE(stopped_at, ?2) > ?1 AND (account IS NULL OR account = ?3)
+                   AND (server IS NULL OR server = ?4)
                  GROUP BY task_id",
             )?
-            .query_map((midnight, now, &self.account), |row| {
+            .query_map((midnight, now, &self.account, &self.server), |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect()
@@ -206,17 +296,21 @@ impl Store {
         let json = serde_json::to_string(projects)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
         self.conn.execute(
-            "INSERT OR REPLACE INTO projects_cache (id, json) VALUES (1, ?1)",
-            [json],
+            "INSERT OR REPLACE INTO projects_cache (id, json, server) VALUES (1, ?1, ?2)",
+            (json, &self.server),
         )?;
         Ok(())
     }
 
-    /// The projects and tasks as the server last sent them.
+    /// The projects and tasks as the current server last sent them.
     pub fn projects(&self) -> rusqlite::Result<Vec<Project>> {
         let json: Option<String> = self
             .conn
-            .query_row("SELECT json FROM projects_cache", [], |row| row.get(0))
+            .query_row(
+                "SELECT json FROM projects_cache WHERE server IS NULL OR server = ?1",
+                [&self.server],
+                |row| row.get(0),
+            )
             .optional()?;
         // A cache written by another version of the app counts as empty until the server is asked again.
         Ok(json
@@ -227,15 +321,45 @@ impl Store {
     /// Starts a time entry on the task under a new client id, stopping a running one first.
     pub fn start(&self, task_id: i64, now: i64) -> rusqlite::Result<Running> {
         self.stop(now)?;
+        self.insert(task_id, now, &self.account, &self.server)
+    }
+
+    /// Cuts `since` to `back` out of the running entry; the part after it keeps the server and account of the first.
+    pub fn split(&self, since: i64, back: i64) -> rusqlite::Result<Option<Running>> {
+        type Owner = (i64, Option<String>, Option<String>);
+        let owner: Option<Owner> = self
+            .conn
+            .query_row(
+                "SELECT task_id, account, server FROM time_entries WHERE stopped_at IS NULL",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        self.stop(since)?;
+        owner
+            .map(|(task_id, account, server)| self.insert(task_id, back, &account, &server))
+            .transpose()
+    }
+
+    /// Adds a running entry under a new client id.
+    fn insert(
+        &self,
+        task_id: i64,
+        now: i64,
+        account: &Option<String>,
+        server: &Option<String>,
+    ) -> rusqlite::Result<Running> {
         self.conn.execute(
-            "INSERT INTO time_entries (client_id, task_id, started_at, account, activity_known)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO time_entries
+                 (client_id, task_id, started_at, account, activity_known, heartbeat_at, server)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?3, ?6)",
             (
                 Uuid::new_v4().to_string(),
                 task_id,
                 now,
-                &self.account,
+                account,
                 self.tracks_activity,
+                server,
             ),
         )?;
         Ok(Running {
@@ -270,7 +394,7 @@ impl Store {
             .optional()
     }
 
-    /// The stopped time entries of the current account the server does not have yet, oldest first.
+    /// The stopped time entries of the current account and server the server does not have yet, oldest first.
     pub fn unsynced(&self) -> rusqlite::Result<Vec<TimeEntry>> {
         let rows: Vec<(TimeEntry, bool)> = self
             .conn
@@ -282,9 +406,10 @@ impl Store {
                  FROM time_entries
                  WHERE stopped_at IS NOT NULL AND synced = 0
                    AND (account IS NULL OR account = ?1)
+                   AND (server IS NULL OR server = ?2)
                  ORDER BY started_at",
             )?
-            .query_map([&self.account], |row| {
+            .query_map((&self.account, &self.server), |row| {
                 let entry = TimeEntry {
                     client_id: row.get(0)?,
                     task_id: row.get(1)?,
@@ -346,7 +471,7 @@ impl Store {
         Ok(added? == 1)
     }
 
-    /// The screenshots of the current account whose time entry the server has, oldest first (Q106).
+    /// The screenshots of the current account and server whose time entry the server has, oldest first (Q106).
     pub fn unsynced_screenshots(&self) -> rusqlite::Result<Vec<Screenshot>> {
         self.conn
             .prepare(
@@ -354,9 +479,10 @@ impl Store {
                         strftime('%Y-%m-%dT%H:%M:%SZ', s.taken_at, 'unixepoch')
                  FROM screenshots s JOIN time_entries e ON e.client_id = s.entry_client_id
                  WHERE e.synced = 1 AND (e.account IS NULL OR e.account = ?1)
+                   AND (e.server IS NULL OR e.server = ?2)
                  ORDER BY s.taken_at",
             )?
-            .query_map([&self.account], |row| {
+            .query_map((&self.account, &self.server), |row| {
                 let client_id: String = row.get(0)?;
                 Ok(Screenshot {
                     path: self.shot_path(&client_id),
@@ -833,6 +959,161 @@ mod tests {
                 },
             ])
         );
+    }
+
+    #[test]
+    fn blocks_that_do_not_overlap_their_entry_are_not_uploaded() {
+        let mut store = Store::open(&db_path("active-outside")).unwrap();
+        store.set_tracks_activity(true);
+        store.start(11, 1_200).unwrap();
+        // The 600 block ends as the entry starts and the 1800 block starts as it stops: the server refuses both.
+        for block in [600, 1_200, 1_800] {
+            store.add_active(block, 30).unwrap();
+        }
+        store.stop(1_800).unwrap();
+        assert_eq!(
+            store.unsynced().unwrap()[0].activity,
+            Some(vec![ActivityBlock {
+                block_start: "1970-01-01T00:20:00Z".into(),
+                active_seconds: 30
+            }])
+        );
+    }
+
+    #[test]
+    fn an_entry_starts_with_a_heartbeat_and_later_ones_only_move_it_forward() {
+        let store = Store::open(&db_path("beat")).unwrap();
+        store.start(11, 1_000).unwrap();
+        assert_eq!(store.last_beat().unwrap(), Some(1_000));
+        store.beat(1_060).unwrap();
+        // The window may hand in an older moment than the worker already saved.
+        store.beat(1_030).unwrap();
+        assert_eq!(store.last_beat().unwrap(), Some(1_060));
+    }
+
+    #[test]
+    fn there_is_no_heartbeat_without_a_running_entry() {
+        let store = tracked("beat-stopped", &[1_000]);
+        store.beat(2_000).unwrap();
+        assert_eq!(store.last_beat().unwrap(), None);
+    }
+
+    #[test]
+    fn a_database_from_before_heartbeats_keeps_its_running_entry() {
+        let path = db_path("before-heartbeats");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // The table as the screenshots release left it: user_version 4, no heartbeat column.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE time_entries (
+                     client_id TEXT PRIMARY KEY,
+                     task_id INTEGER NOT NULL,
+                     started_at INTEGER NOT NULL,
+                     stopped_at INTEGER,
+                     synced INTEGER NOT NULL DEFAULT 0,
+                     account TEXT,
+                     activity_known INTEGER NOT NULL DEFAULT 0
+                 );
+                 INSERT INTO time_entries (client_id, task_id, started_at) VALUES ('a', 11, 1000);
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.running().unwrap().map(|r| r.started_at), Some(1_000));
+        assert_eq!(store.last_beat().unwrap(), None);
+        store.beat(2_000).unwrap();
+        assert_eq!(store.last_beat().unwrap(), Some(2_000));
+    }
+
+    const A: &str = "http://a:8300";
+    const B: &str = "http://b:8300";
+
+    #[test]
+    fn a_database_from_before_servers_gives_its_rows_to_the_adopting_one() {
+        let path = db_path("before-servers");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // The tables as the heartbeat fix left them: user_version 5, no server columns.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE projects_cache (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     json TEXT NOT NULL
+                 );
+                 CREATE TABLE time_entries (
+                     client_id TEXT PRIMARY KEY,
+                     task_id INTEGER NOT NULL,
+                     started_at INTEGER NOT NULL,
+                     stopped_at INTEGER,
+                     synced INTEGER NOT NULL DEFAULT 0,
+                     account TEXT,
+                     activity_known INTEGER NOT NULL DEFAULT 0,
+                     heartbeat_at INTEGER
+                 );
+                 CREATE TABLE screenshots (
+                     client_id TEXT PRIMARY KEY,
+                     entry_client_id TEXT NOT NULL,
+                     taken_at INTEGER NOT NULL
+                 );
+                 INSERT INTO projects_cache VALUES (1, '[]');
+                 INSERT INTO time_entries (client_id, task_id, started_at, stopped_at)
+                 VALUES ('a', 11, 1000, 1060);
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        let mut store = Store::open(&path).unwrap();
+        store.set_server(Some(A));
+        store.adopt().unwrap();
+        assert_eq!(store.unsynced().unwrap().len(), 1);
+        store.set_server(Some(B));
+        // A second server finds nothing left to adopt.
+        store.adopt().unwrap();
+        assert_eq!(store.unsynced().unwrap(), vec![]);
+        assert_eq!(store.waiting_elsewhere().unwrap(), [(A.to_string(), 1)]);
+    }
+
+    #[test]
+    fn time_on_another_server_does_not_count_for_the_same_task_id() {
+        let mut store = Store::open(&db_path("server-totals")).unwrap();
+        store.set_server(Some(A));
+        store.start(11, 1_000).unwrap();
+        store.stop(1_060).unwrap();
+        store.set_server(Some(B));
+        assert_eq!(store.seconds_by_task(0, 2_000).unwrap().get(&11), None);
+        store.set_server(Some(A));
+        assert_eq!(store.seconds_by_task(0, 2_000).unwrap()[&11], 60);
+    }
+
+    #[test]
+    fn cached_projects_belong_to_the_server_they_came_from() {
+        let mut store = Store::open(&db_path("server-projects")).unwrap();
+        store.set_server(Some(A));
+        store.save_projects(&sample()).unwrap();
+        store.set_server(Some(B));
+        assert_eq!(store.projects().unwrap(), vec![]);
+        store.set_server(Some(A));
+        assert_eq!(store.projects().unwrap(), sample());
+    }
+
+    #[test]
+    fn a_split_entry_keeps_its_server_and_account() {
+        let mut store = Store::open(&db_path("server-split")).unwrap();
+        store.set_server(Some(A));
+        store.set_account(Some("ada@example.com"));
+        store.start(11, 1_000).unwrap();
+        store.set_server(Some(B));
+        store.set_account(Some("bob@example.com"));
+        let running = store.split(1_100, 1_400).unwrap();
+        assert_eq!(
+            running.map(|r| (r.task_id, r.started_at)),
+            Some((11, 1_400))
+        );
+        store.stop(1_500).unwrap();
+        assert_eq!(store.waiting_elsewhere().unwrap(), [(A.to_string(), 2)]);
+        store.set_server(Some(A));
+        store.set_account(Some("ada@example.com"));
+        assert_eq!(store.unsynced().unwrap().len(), 2);
     }
 
     #[test]

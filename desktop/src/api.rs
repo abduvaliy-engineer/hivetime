@@ -9,6 +9,9 @@ use ureq::http;
 // Long enough for a slow tailnet link, short enough that the login screen does not look hung.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The longest task name the server takes, in characters.
+const TASK_NAME_MAX: usize = 100;
+
 /// What a user may do in their organization.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -198,6 +201,16 @@ pub fn create_task(
     let sent = request
         .header("Authorization", format!("Bearer {token}"))
         .send_json(serde_json::json!({"name": name}));
+    if let Ok(response) = &sent
+        && response.status().as_u16() == 422
+    {
+        let length = name.chars().count();
+        return Err(ApiError::Other(if length > TASK_NAME_MAX {
+            format!("The task name has {length} characters, the most is {TASK_NAME_MAX}")
+        } else {
+            "The server did not accept this task name".into()
+        }));
+    }
     read(server_url, sent)
 }
 
@@ -641,6 +654,30 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(body).unwrap(),
             json!({"name": "Hero"})
+        );
+    }
+
+    #[test]
+    fn a_task_name_over_100_characters_is_explained() {
+        let (url, _server) = fake_server("422 Unprocessable Entity", r#"{"detail": []}"#);
+        // Two bytes each, so counting bytes would report 202.
+        let name = "\u{e9}".repeat(101);
+        assert_eq!(
+            create_task(&url, "tok-123", 1, &name),
+            Err(ApiError::Other(
+                "The task name has 101 characters, the most is 100".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_short_task_name_the_server_refuses_is_not_called_too_long() {
+        let (url, _server) = fake_server("422 Unprocessable Entity", r#"{"detail": []}"#);
+        assert_eq!(
+            create_task(&url, "tok-123", 1, "Hero"),
+            Err(ApiError::Other(
+                "The server did not accept this task name".into()
+            ))
         );
     }
 
