@@ -1,0 +1,45 @@
+# The server's tests and the web app's lint, tests and build run on every pull request.
+name: server-web
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths: ["server/**", "web/**", ".github/workflows/server-web.yml"]
+  push:
+    # feature/**: a fork tests its branch before the owner approves CI on the pull request.
+    branches: [dev, main, "feature/**"]
+    paths: ["server/**", "web/**", ".github/workflows/server-web.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv run --locked pytest -q
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build

@@ -3,12 +3,14 @@
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import StatementError
 from starlette.middleware.base import RequestResponseEndpoint
 
-from app.routers import auth, dashboard, health, projects, screenshots, time_entries
+from app.routers import auth, dashboard, dashboard_members, dashboard_projects, health, projects, screenshots, time_entries
 
 app = FastAPI(title="hivetime")
 app.include_router(health.router)
@@ -17,6 +19,8 @@ app.include_router(projects.router)
 app.include_router(time_entries.router)
 app.include_router(screenshots.router)
 app.include_router(dashboard.router)
+app.include_router(dashboard_projects.router)
+app.include_router(dashboard_members.router)
 # The fonts and logo are served from here so the login page needs nothing from outside the tailnet.
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"))
 if (dashboard.WEB_DIST / "assets").is_dir():
@@ -24,6 +28,21 @@ if (dashboard.WEB_DIST / "assets").is_dir():
 
 OUT_OF_RANGE = "A date or id is out of range"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+@app.exception_handler(RequestValidationError)
+def invalid_request(request: Request, exc: RequestValidationError) -> Response:
+    """Answer 422 with what is wrong, without FastAPI's copy of the refused input, which can be a password.
+
+    Args:
+        request: The incoming request.
+        exc: The problems found in the request.
+
+    Returns:
+        A 422 answer whose `detail` lists each problem's place and message.
+    """
+    problems = [{key: value for key, value in problem.items() if key != "input"} for problem in exc.errors()]
+    return JSONResponse({"detail": jsonable_encoder(problems)}, status_code=422)
 
 
 @app.exception_handler(OverflowError)

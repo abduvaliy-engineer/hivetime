@@ -3,6 +3,9 @@ import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 
+// changeOrigin off keeps the browser's Host, which the server's Origin check compares with.
+const api = { target: "http://127.0.0.1:8300", changeOrigin: false }
+
 // FastAPI serves the build under /dashboard; in `npm run dev` everything else goes to the local server.
 export default defineConfig({
   base: "/dashboard/",
@@ -14,10 +17,10 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/dashboard/data": "http://127.0.0.1:8300",
-      "/static": "http://127.0.0.1:8300",
-      "/login": "http://127.0.0.1:8300",
-      "/logout": "http://127.0.0.1:8300",
+      "/dashboard/data": api,
+      "/static": api,
+      "/login": api,
+      "/logout": api,
     },
   },
 })

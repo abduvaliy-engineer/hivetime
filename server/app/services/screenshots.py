@@ -6,15 +6,17 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import Select, delete, select, update
+from sqlalchemy import Select, delete, make_url, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from app.db import DATABASE_URL
 from app.models import BLOCK, ActivityBlock, ChangeAction, Role, Screenshot, Task, TimeEntry, User
 from app.services import time_entries
 
-# The compose file keeps /data in the hivetime_data volume, so the files live beside the database.
-SCREENSHOTS_DIR = Path(os.environ.get("SCREENSHOTS_DIR", "/data/screenshots"))
+# Beside the SQLite file, where the server can already write; any other database gives the working directory.
+_DEFAULT_DIR = Path(make_url(DATABASE_URL).database or "").parent / "screenshots"
+SCREENSHOTS_DIR = Path(os.environ.get("SCREENSHOTS_DIR", _DEFAULT_DIR))
 MAX_BYTES = 2 * 1024 * 1024
 KEEP = timedelta(days=90)
 PRUNE_EVERY = timedelta(hours=1)
