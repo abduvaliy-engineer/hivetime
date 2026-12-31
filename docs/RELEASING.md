@@ -24,6 +24,8 @@ One version covers the whole repo: `desktop/Cargo.toml` and `server/pyproject.to
     gh release create vX.Y.Z --title "hivetime X.Y.Z" --notes "<the CHANGELOG section>"
     ```
 
-4. People update with `./hivetime.sh update`. It builds the newest `vX.Y.Z` tag and refuses a tag whose `desktop/Cargo.toml` says another version, so a forgotten bump shows up at once.
+    The `windows-setup` workflow then builds `hivetime-setup-X.Y.Z.exe` and attaches it to the release (it makes the release when `gh release create` was skipped).
+
+4. On Windows people run the new setup program over the old version. Others update with `./hivetime.sh update`. It builds the newest `vX.Y.Z` tag and refuses a tag whose `desktop/Cargo.toml` says another version, so a forgotten bump shows up at once.
 
 Never move or delete a pushed tag: fix forward with the next PATCH release.

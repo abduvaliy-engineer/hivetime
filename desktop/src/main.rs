@@ -723,12 +723,16 @@ impl App {
             ui.add_space(6.0);
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(update::notice(version))
+                    egui::RichText::new(update::notice(version, update::is_setup()))
                         .size(12.0)
                         .color(theme::PRIMARY),
                 )
                 .wrap(),
             );
+            #[cfg(windows)]
+            if update::is_setup() && ui.small_button("Download").clicked() {
+                update::open_releases();
+            }
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
@@ -1748,12 +1752,24 @@ fn native_options() -> eframe::NativeOptions {
     }
 }
 
+/// Holds a named mutex until the app ends, so the setup program waits for it to be closed (Q181).
+#[cfg(windows)]
+fn tell_setup_it_runs() {
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    // The same name as AppMutex in installer/hivetime.iss.
+    let name: Vec<u16> = "hivetime-running\0".encode_utf16().collect();
+    // SAFETY: the name ends in a zero; the handle is left open on purpose and Windows closes it at exit.
+    unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+}
+
 fn main() -> eframe::Result {
     // hivetime.sh reads this to tell which release is installed.
     if std::env::args().any(|arg| arg == "--version") {
         println!("hivetime {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    #[cfg(windows)]
+    tell_setup_it_runs();
     eframe::run_native(
         "hivetime",
         native_options(),

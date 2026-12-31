@@ -22,7 +22,9 @@ git clone https://github.com/abduvaliy-engineer/hivetime.git && cd hivetime
 
 It needs `git` and `cargo` ([rustup](https://rustup.rs)), builds from source and installs to `~/.local/bin` with a launcher entry (Linux) or `~/Applications/hivetime.app` (macOS). Releases are `vX.Y.Z` tags, see `docs/RELEASING.md` and `CHANGELOG.md`.
 
-On Windows, in PowerShell (needs `git`, [rustup](https://rustup.rs) and the Visual Studio Build Tools with "Desktop development with C++"):
+On Windows, download `hivetime-setup-X.Y.Z.exe` from the [latest release](https://github.com/abduvaliy-engineer/hivetime/releases/latest) and open it. It needs no administrator rights. It is not code-signed yet, so Windows may warn about an unknown publisher, and a computer with Smart App Control on blocks it.
+
+To build it from source on Windows instead, in PowerShell (needs `git`, [rustup](https://rustup.rs) and the Visual Studio Build Tools with "Desktop development with C++"):
 
 ```powershell
 git clone https://github.com/abduvaliy-engineer/hivetime.git; cd hivetime

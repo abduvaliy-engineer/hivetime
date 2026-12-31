@@ -1,0 +1,102 @@
+# Builds hivetime-setup-X.Y.Z.exe, tries it, and attaches it to the release of a vX.Y.Z tag (Q181).
+name: windows-setup
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths: ["desktop/**", ".github/workflows/windows-setup.yml"]
+  push:
+    branches: [dev, main, "feature/windows-setup"]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - run: cargo build --release --locked
+      - name: Read the version
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "tag $env:GITHUB_REF_NAME, but desktop/Cargo.toml says $version"
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - name: Build the setup program
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc /Qp "/DAppVersion=$env:VERSION" installer\hivetime.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          $setup = "installer\output\hivetime-setup-$env:VERSION.exe"
+          (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower() + "  hivetime-setup-$env:VERSION.exe" | Set-Content "$setup.sha256"
+      - name: Install, check and uninstall
+        run: |
+          $setup = "installer\output\hivetime-setup-$env:VERSION.exe"
+          $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\hivetime'
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'hivetime.lnk'
+          $data = Join-Path $env:APPDATA 'hivetime'
+          function Run($file, $arguments) { (Start-Process $file $arguments -Wait -PassThru).ExitCode }
+
+          if ((Run $setup $quiet) -ne 0) { throw 'setup failed' }
+          foreach ($path in "$dir\hivetime.exe", "$dir\unins000.exe", $link) {
+            if (-not (Test-Path $path)) { throw "missing after setup: $path" }
+          }
+          Start-Process "$dir\hivetime.exe" '--version' -Wait -RedirectStandardOutput version.txt
+          if ((Get-Content version.txt) -ne "hivetime $env:VERSION") { throw "version: $(Get-Content version.txt)" }
+          if ((Run $setup $quiet) -ne 0) { throw 'installing over it failed' }
+
+          $running = [Threading.Mutex]::new($false, 'hivetime-running')
+          if ((Run $setup $quiet) -eq 0) { throw 'setup did not stop for a running app' }
+          $running.Dispose()
+
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Set-Content "$data\keep.txt" 'time entries'
+          if ((Run "$dir\unins000.exe" $quiet) -ne 0) { throw 'uninstall failed' }
+          # The uninstaller finishes from a copy of itself.
+          for ($i = 0; $i -lt 20 -and (Test-Path "$dir\hivetime.exe"); $i++) { Start-Sleep 1 }
+          if ((Test-Path "$dir\hivetime.exe") -or (Test-Path $link)) { throw 'files left after uninstall' }
+          if (-not (Test-Path "$data\keep.txt")) { throw 'uninstall deleted the time entries' }
+      - name: Needs no C runtime of its own
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $needs = & $vs /dependents target\release\hivetime.exe | Out-String
+          Write-Output $needs
+          if ($needs -match 'VCRUNTIME|MSVCP') { throw 'hivetime.exe needs the Visual C++ runtime' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hivetime-setup
+          path: desktop/installer/output/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: hivetime-setup
+          path: output
+      - name: Attach to the release, making it when there is none
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "hivetime ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" output/* --clobber

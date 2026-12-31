@@ -3,6 +3,7 @@
 //! Releases are `vX.Y.Z` git tags (docs/RELEASING.md), read with `git ls-remote --tags`,
 //! which GitHub serves without the API's rate limit.
 
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -10,6 +11,9 @@ use std::time::Duration;
 
 /// The repo the installers build from.
 const REPO_URL: &str = "https://github.com/abduvaliy-engineer/hivetime.git";
+
+/// Where the Windows setup program of each release is.
+pub const RELEASES_URL: &str = "https://github.com/abduvaliy-engineer/hivetime/releases/latest";
 
 /// How often a running app looks again.
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3_600);
@@ -53,23 +57,42 @@ pub fn tags_in(advertisement: &str) -> Vec<String> {
     tags
 }
 
-/// What the user types to update, in the folder they cloned hivetime into.
-pub fn command() -> &'static str {
-    if cfg!(windows) {
-        r".\hivetime.ps1 update"
+/// Whether the program at `exe` was put there by the Windows setup program, which leaves its uninstaller beside it.
+pub fn from_setup(exe: &Path) -> bool {
+    exe.with_file_name("unins000.exe").exists()
+}
+
+/// Whether this running app came from the Windows setup program (Q181).
+pub fn is_setup() -> bool {
+    std::env::current_exe().is_ok_and(|exe| from_setup(&exe))
+}
+
+/// How the user updates: the next setup program, or a command in the folder they cloned hivetime into.
+pub fn command(setup: bool) -> String {
+    if setup {
+        format!("the new setup program from {RELEASES_URL}")
+    } else if cfg!(windows) {
+        r".\hivetime.ps1 update".into()
     } else {
-        "./hivetime.sh update"
+        "./hivetime.sh update".into()
     }
 }
 
+/// Opens the page with the new setup program in the browser.
+#[cfg(windows)]
+pub fn open_releases() {
+    let _ = Command::new("explorer").arg(RELEASES_URL).spawn();
+}
+
 /// The text of the notice for `version`.
-pub fn notice(version: &str) -> String {
-    format!("hivetime {version} is out. Update with: {}", command())
+pub fn notice(version: &str, setup: bool) -> String {
+    format!("hivetime {version} is out. Update with: {}", command(setup))
 }
 
 /// The tags of the git repo at `repo` (a URL or a path), read with `git ls-remote --tags`.
 ///
-/// git is already there: both installers need it. It brings its own https, so the app needs no TLS.
+/// git brings its own https, so the app needs no TLS. The scripts need git, but the Windows setup program does not,
+/// so there curl steps in when git is missing (Q181).
 ///
 /// # Errors
 ///
@@ -93,9 +116,29 @@ pub fn fetch_tags(repo: &str) -> Result<Vec<String>, String> {
         // CREATE_NO_WINDOW: the app has no console, so git would flash one of its own.
         std::os::windows::process::CommandExt::creation_flags(&mut git, 0x0800_0000);
     }
-    let output = git
+    let output = match git.output() {
+        #[cfg(windows)]
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return fetch_tags_with_curl(repo),
+        output => output.map_err(|e| format!("could not run git: {e}"))?,
+    };
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(tags_in(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The tags of the repo at the http(s) address `repo`, read with the curl that comes with Windows 10 and later.
+#[cfg(windows)]
+fn fetch_tags_with_curl(repo: &str) -> Result<Vec<String>, String> {
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let mut curl = Command::new(format!(r"{system}\System32\curl.exe"));
+    curl.args(["--fail", "--silent", "--show-error", "--max-time", "30"])
+        .arg(format!("{repo}/info/refs?service=git-upload-pack"))
+        .stdin(Stdio::null());
+    std::os::windows::process::CommandExt::creation_flags(&mut curl, 0x0800_0000);
+    let output = curl
         .output()
-        .map_err(|e| format!("could not run git: {e}"))?;
+        .map_err(|e| format!("could not run curl: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -115,7 +158,7 @@ pub fn watch(wake: impl Fn() + Send + 'static) -> Receiver<String> {
                 && let Some(version) = newer(env!("CARGO_PKG_VERSION"), &tags)
                 && told.as_ref() != Some(&version)
             {
-                crate::notify::show(&notice(&version));
+                crate::notify::show(&notice(&version, is_setup()));
                 // The window is gone, so nobody listens any more.
                 if sender.send(version.clone()).is_err() {
                     return;
@@ -182,17 +225,71 @@ mod tests {
     #[test]
     fn the_update_command_matches_the_installer_of_this_system() {
         if cfg!(windows) {
-            assert_eq!(command(), r".\hivetime.ps1 update");
+            assert_eq!(command(false), r".\hivetime.ps1 update");
         } else {
-            assert_eq!(command(), "./hivetime.sh update");
+            assert_eq!(command(false), "./hivetime.sh update");
         }
     }
 
     #[test]
+    fn an_app_from_the_setup_program_updates_with_the_next_one() {
+        assert!(command(true).contains(RELEASES_URL), "{}", command(true));
+        assert!(!command(true).contains("hivetime.ps1"));
+    }
+
+    #[test]
+    fn the_uninstaller_beside_the_app_tells_it_came_from_the_setup_program() {
+        let dir = std::env::temp_dir().join(format!("hivetime-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = dir.join("hivetime.exe");
+        assert!(!from_setup(&app));
+        std::fs::write(dir.join("unins000.exe"), "").unwrap();
+        assert!(from_setup(&app));
+    }
+
+    /// Serves one HTTP answer on this computer and gives the address of the repo it plays.
+    #[cfg(windows)]
+    fn serve_once(answer: String) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(answer.as_bytes());
+        });
+        format!("http://{address}/hivetime.git")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn without_git_the_tags_come_through_the_curl_of_windows() {
+        let size = REFS.len();
+        let repo = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n{REFS}"
+        ));
+        let found = fetch_tags_with_curl(&repo).unwrap();
+        assert_eq!(found, tags(&["v0.1.0", "v0.2.0", "v0.3.0-rc1"]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_error_page_through_curl_is_an_error() {
+        let repo = serve_once(
+            "HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        );
+        assert!(fetch_tags_with_curl(&repo).is_err());
+    }
+
+    #[test]
     fn the_notice_names_the_version_and_the_command() {
-        let text = notice("0.2.0");
-        assert!(text.contains("hivetime 0.2.0"), "{text}");
-        assert!(text.contains(command()), "{text}");
+        for setup in [false, true] {
+            let text = notice("0.2.0", setup);
+            assert!(text.contains("hivetime 0.2.0"), "{text}");
+            assert!(text.contains(&command(setup)), "{text}");
+        }
     }
 
     /// A local git repo with one commit and these tags; the last one is annotated.
