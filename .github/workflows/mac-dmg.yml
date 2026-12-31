@@ -1,0 +1,81 @@
+# Builds hivetime-X.Y.Z.dmg, tries it, and attaches it to the release of a vX.Y.Z tag (Q182).
+name: mac-dmg
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths: ["desktop/**", ".github/workflows/mac-dmg.yml"]
+  push:
+    branches: [dev, main, "feature/mac-dmg"]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Intel: Apple Silicon runners are often out of capacity, and this one builds for both.
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: bash installer/make-dmg.sh
+      - name: Open the image, copy the app and run it
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/hivetime-image "installer/output/hivetime-$version.dmg"
+          test -L /tmp/hivetime-image/Applications
+          mkdir -p ~/Applications
+          cp -R /tmp/hivetime-image/hivetime.app ~/Applications/
+          hdiutil detach -quiet /tmp/hivetime-image
+          app=~/Applications/hivetime.app
+          test "$("$app/Contents/MacOS/hivetime" --version)" = "hivetime $version"
+          test "$(lipo -archs "$app/Contents/MacOS/hivetime" | tr ' ' '\n' | sort | xargs)" = "arm64 x86_64"
+          test -s "$app/Contents/Resources/hivetime.icns"
+          codesign --verify --strict "$app"
+          open "$app"
+          sleep 8
+          pgrep -f "$app/Contents/MacOS/hivetime"
+          pkill -f "$app/Contents/MacOS/hivetime"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hivetime-dmg
+          path: desktop/installer/output/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: hivetime-dmg
+          path: output
+      - name: Attach to the release, making it when there is none
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "hivetime ${GITHUB_REF_NAME#v}" --generate-notes ||
+            gh release view "$GITHUB_REF_NAME" >/dev/null
+          gh release upload "$GITHUB_REF_NAME" output/* --clobber

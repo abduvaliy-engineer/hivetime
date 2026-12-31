@@ -6,6 +6,8 @@ All notable changes, newest first. Versions follow SemVer; see `docs/RELEASING.m
 
 ### Added
 
+- Mac disk image: `hivetime-X.Y.Z.dmg` for Intel and Apple Silicon Macs. Open it and drag hivetime to Applications (Q182).
+- Windows setup program: `hivetime-setup-X.Y.Z.exe` installs the app for the current user with no scripts, build tools or administrator rights, and is attached to every release (Q181).
 - Choose the server on the login card: a small "Change server" link opens a field for your own server (Q177).
 - Profile page, opened from your avatar at the top right: set your name, which replaces the email on every page (Q191 to Q193), and change your password, which logs out your other devices (Q195), and see where you're logged in and log out a device (Q196). It shows your hours this week, this month and in all (Q197). The Owner opens anyone's from Members (Q198). The desktop app shows your name too (Q200).
 - Time page: a daily view like Hubstaff's, with a bar of the day in project colours, next to the weekly one (Q201, Q202).
